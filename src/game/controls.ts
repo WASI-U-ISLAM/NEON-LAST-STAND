@@ -71,6 +71,7 @@ export interface TouchContext {
 export class Controls {
   public touch = isHandheld();
   public editing = false;
+  private readonly held: { el: HTMLElement; drop: () => void }[] = [];
   public onPause?: () => void;
   public onEditorClosed?: () => void;
   private layout: Layout;
@@ -130,6 +131,9 @@ export class Controls {
     this.place();
     window.addEventListener('resize', () => this.checkRotation());
     this.keepSafariStill(shell);
+    for (const type of ['touchend', 'touchcancel', 'touchmove'] as const) window.addEventListener(type, (e) => this.dropLifted(e), { capture: true, passive: true });
+    for (const type of ['blur', 'pagehide', 'orientationchange']) window.addEventListener(type, () => this.dropAll());
+    document.addEventListener('visibilitychange', () => this.dropAll());
     window.addEventListener('pointerdown', (e) => this.use(e.pointerType !== 'mouse'), true);
     window.addEventListener('keydown', (e) => {
       if (e.isTrusted && !(e.target instanceof HTMLInputElement)) this.use(false);
@@ -152,7 +156,10 @@ export class Controls {
     if (touch === this.touch) return;
     this.touch = touch;
     this.contextKey = '';
-    if (!touch) this.input.clearTouch();
+    if (!touch) {
+      this.dropAll();
+      this.input.clearTouch();
+    }
     this.checkRotation();
   }
 
@@ -211,6 +218,16 @@ export class Controls {
     return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
   }
 
+  // Browsers sometimes lose a pointerup; the touch list still knows which fingers are down
+  private dropLifted(e: TouchEvent): void {
+    const down = Array.from(e.touches, (t) => t.target as Node);
+    for (const { el, drop } of this.held) if (!down.some((n) => el.contains(n))) drop();
+  }
+
+  private dropAll(): void {
+    for (const { drop } of this.held) drop();
+  }
+
   private wire(id: TouchId, el: HTMLElement): void {
     let finger = -1;
     let grab = { x: 0, y: 0 };
@@ -231,7 +248,7 @@ export class Controls {
     };
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      if (finger >= 0) return;
+      if (finger >= 0) drop();
       finger = e.pointerId;
       try {
         el.setPointerCapture(finger);
@@ -262,8 +279,8 @@ export class Controls {
         this.place();
       } else if (id === 'stick') steer(e);
     });
-    const release = (e: PointerEvent) => {
-      if (e.pointerId !== finger) return;
+    const drop = () => {
+      if (finger < 0) return;
       finger = -1;
       if (id === 'stick') {
         this.nub.style.transform = '';
@@ -272,6 +289,10 @@ export class Controls {
         el.classList.remove('down');
         this.input.setTouch(id, false);
       }
+    };
+    this.held.push({ el, drop });
+    const release = (e: PointerEvent) => {
+      if (e.pointerId === finger) drop();
     };
     el.addEventListener('pointerup', release);
     el.addEventListener('pointercancel', release);
