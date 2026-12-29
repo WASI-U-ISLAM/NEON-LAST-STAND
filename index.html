@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>NEON LAST STAND</title>
+  <meta name="theme-color" content="#04050c" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Neon Last Stand" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+  <meta name="format-detection" content="telephone=no" />
+  <link rel="apple-touch-icon" href="./icon.png" />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <script id="host-sdk" async src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+  <div id="game-shell">
+    <canvas id="game-canvas" width="1920" height="1080"></canvas>
+    <div id="boot">LOADING...</div>
+    <script>
+      (function () {
+        var boot = document.getElementById('boot');
+        function fail(text) {
+          if (boot.parentNode) boot.textContent = 'THE GAME COULD NOT START. ' + text;
+        }
+        window.addEventListener('error', function (e) {
+          var t = e.target;
+          if (t && t.id === 'host-sdk') return;
+          fail(t && t.src ? 'File not loaded: ' + t.src : (e.message || 'Error') + ' (' + (e.filename || '') + ':' + (e.lineno || 0) + ')');
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) { fail(String((e.reason && e.reason.message) || e.reason)); });
+        setTimeout(function () { if (boot.textContent === 'LOADING...') boot.textContent = 'STILL LOADING... CHECK THE CONNECTION AND RELOAD THE PAGE'; }, 10000);
+      })();
+    </script>
+    <div id="touch-overlay" class="hidden"></div>
+  </div>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

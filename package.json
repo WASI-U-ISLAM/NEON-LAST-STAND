@@ -1,0 +1,17 @@
+{
+  "name": "neon-last-stand",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Neon Last Stand - a neon action arcade game for PC and phones",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "phone": "vite build && vite preview --host --port 5173",
+    "preview": "vite preview",
+    "package": "npm run build && node scripts/make-zip.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}
