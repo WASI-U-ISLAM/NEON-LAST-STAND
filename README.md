@@ -1,71 +1,103 @@
 # NEON LAST STAND
 
-A fast-paced HTML5 retro arcade beat 'em up blending **pixel-arcade combat** with a **neon digital Grid World**, real-time **Web Audio chiptune-punk + synthwave music**, and CrazyGames SDK v3 support.
+![Neon Last Stand](public/cover.jpg)
 
-**Play Live:** https://wasi-u-islam.github.io/NEON-LAST-STAND/
+A neon action arcade game that runs in the browser. Fight on foot, ride a bike, drive a car and fly a jet through five sectors, jumping between a glowing Grid world and the real Earth.
+
+**[Play now](https://wasi-u-islam.github.io/NEON-LAST-STAND/)** on PC, Android or iPhone. Nothing to install.
 
 ---
 
-## Sectors & Modes
+## Story
 
-| Sector | Location | Mode | Highlights |
+A rogue intelligence called THE CORE has split the city into five hostile sectors and is turning every citizen into a combat machine. PIXX was never meant to survive its purge. Take back the streets, one sector at a time.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Street fight](screenshots/01-street-fight.jpg) | ![Bike battle](screenshots/02-bike-battle.jpg) |
+| ![Jet dogfight](screenshots/03-jet-dogfight.jpg) | ![Car combat](screenshots/04-car-combat.jpg) |
+| ![Portal to Earth](screenshots/05-portal-to-earth.jpg) | ![First-person bike ambush](screenshots/06-bike-first-person.jpg) |
+| ![Boss: Overlord Kain](screenshots/07-boss-overlord-kain.jpg) | ![Jetpack flight](screenshots/08-jetpack-flight.jpg) |
+| ![Boss: Skybreaker Mothership](screenshots/09-boss-mothership.jpg) | ![Rope swing](screenshots/10-rope-swing.jpg) |
+
+More in the [screenshots](screenshots) folder.
+
+## Sectors
+
+| Sector | Name | How you play | Goal |
 |---|---|---|---|
-| **01** | Subspace Arcade | On-Foot Beat 'Em Up | 3-hit combos, stepped broken-road jumps, locked cyber-door key guards, boss **EX-01: Rex the Light-Skater** |
-| **02** | Data Highway | Light-Cycle (Bike) | 2D highway bike combat + **Bike POV Wave**, boss **EX-02: Katana_02 Light-Rider** |
-| **03** | Mainframe Core | On-Foot Citadel | Pure combat waves + **Mainframe POV Wave**, boss **EX-03: MCP-Pilgrim** |
-| **04** | Night-Drive Express | Arcade Car | High-speed shooting & overtaking, boss **EX-04: The Night Driver** |
-| **05** | Sky-Grid Stratosphere | Light-Jet (Plane) | Aerial dogfight with twin cannons & barrel rolls, final boss **Carrier-05 Mothership** |
-
----
+| 01 | Rainfall District | On foot | Beat **Rex Bladerush** |
+| 02 | Sunset Highway | Bike | Reach the Old Lighthouse |
+| 03 | Iron Works | On foot | Beat **Overlord Kain** |
+| 04 | Night-Drive Express | Car | Reach the Core Citadel |
+| 05 | Above the Clouds | Jet | Destroy the **Skybreaker Mothership** |
 
 ## Features
 
-- **Real-time Web Audio Soundtrack & SFX** — Synthesized chiptune-punk and synthwave tracks with zero external MP3 downloads.
-- **1-Player & 2-Player Local Co-op** — Choose from **PIXX**, **NOVA**, and **KIRA**, each with unique stats and Grid Surge specials.
-- **Double Jump & Flip** — Press `Space` twice to double jump, or press `Space` then `Ctrl`/`Shift` to perform a flipping air-boost across broken roads.
-- **Cyber-Door Key Encounters** — Defeat the glowing **KEY** guard among the 3 door guards to drop the key and destroy the remaining guards, unlocking the animated double-leaf door.
-- **2D + POV Waves** — Sectors 02 and 03 combine classic side-scrolling waves with behind-the-player 3D POV corridor waves.
-- **Cheap Bytes Upgrade Shop** — Spend collected Bits between sectors on Max HP, Attack, Speed, Defense, and 1-UPs.
-- **CrazyGames SDK v3 Ready** — Integrated gameplay events, mute sync, cloud save (`localStorage` fallback), and ad hooks.
-
----
+- **Two worlds in every sector.** Honeycomb portals take you from the Grid to Earth and back.
+- **More than fighting.** Jump broken roads, dodge barriers, swing on moving ropes and cross long gaps with a jetpack.
+- **First-person ambushes** on the bike, in the car and in the jet.
+- **Bosses with two layers** of health that get angry when the first one breaks.
+- **Three fighters:** PIXX, NOVA and KIRA, each with their own stats and special move.
+- **Customize** your costume, bike, car and jet.
+- **Upgrade shop** between sectors.
+- **Local co-op** for two players on one keyboard.
+- **Original synth soundtrack** played live in the browser.
+- **Touch controls** that appear on phones, with a layout you can rearrange. Keyboard keys can be changed too.
 
 ## Controls
 
-### 1-Player Mode
-| Action | Keyboard | Mouse |
+### One player
+
+| Action | Key |
+|---|---|
+| Move | `W` `A` `S` `D` or arrow keys |
+| Attack | `J` |
+| Fire weapon | `K` |
+| Switch weapon (disc / gun) | `Q` |
+| Next target | `E` |
+| Special move | `U` |
+| Jump, press again to double jump | `Space` |
+| Run / boost | hold `Shift` |
+| Flip / dodge | `Space` + `Ctrl` |
+| Rope, jetpack, get on a vehicle | `G` |
+| Vehicle gun | `B` |
+| Enter first-person view when asked | `V` |
+| Zoom | `Z` |
+| Pause | `P` or `Esc` |
+| Full screen / mute | `F` / `M` |
+
+In first-person view: `K` or click to shoot, `Ctrl` to dodge shots, `Space` to jump barriers.
+
+### Two players
+
+| Action | Player 1 | Player 2 |
 |---|---|---|
-| Move | `WASD` or `Arrow Keys` | — |
-| Attack / Combo | `J` or `Z` | **Left Click** |
-| Throw Identity Disc | `K` or `X` | **Right Click** |
-| Grid Surge Special | `U`, `V`, or `R` | **Middle Click** |
-| Jump / Double Jump | `Space`, `L`, `C`, or `H` | — |
-| Flip / Dodge | `Space` then `Ctrl` / `Shift` | — |
-| Blaster Shot | `B` | — |
-| Fit Screen (Fullscreen) | `F` | — |
-| Mute Audio | `M` | Top-right button |
-| Toggle CRT Scanlines | `T` | — |
-| Pause | `P` or `Esc` | — |
+| Move | `W` `A` `S` `D` | Arrow keys |
+| Attack | `F` | `J` or `Num 1` |
+| Fire weapon | `X` | `K` or `Num 2` |
+| Jump | `H` or `C` | `L` or `Num 3` |
+| Special move | `R` | `U` or `Num 0` |
+| Run / boost | Left `Shift` | Right `Shift` |
+| Rope, jetpack, vehicle | `G` | `Num 7` |
 
-### 2-Player Local Co-op
-- **Player 1:** `WASD` move · `F`/`Z` Attack · `G`/`X` Disc · `H`/`C` Jump · `R`/`V` Surge
-- **Player 2:** `Arrow Keys` move · `J`/`Num 1` Attack · `K`/`Num 2` Disc · `L`/`Num 3` Jump · `U`/`Num 0` Surge
+### Phone
 
-*(Virtual D-pad and action buttons appear automatically on touch devices.)*
+Hold the phone sideways. Use the joystick on the left and the buttons on the right. On iPhone, use **Share > Add to Home Screen** to play in full screen.
 
----
-
-## Run Locally
+## Run it yourself
 
 ```bash
 npm install
 npm run dev
 ```
 
-## Build & Package for CrazyGames
+| Command | What it does |
+|---|---|
+| `npm run build` | Builds the game into `dist/` |
+| `npm run phone` | Builds and serves it on your local network, to test on a phone |
+| `npm run package` | Builds and creates `neon-last-stand.zip` for uploading |
 
-```bash
-npm run package
-```
-
-Builds the production bundle into `dist/` and creates `crazygames-build.zip` ready for upload to the CrazyGames Developer Portal.
+Made with TypeScript, HTML5 Canvas, the Web Audio API and Vite.
