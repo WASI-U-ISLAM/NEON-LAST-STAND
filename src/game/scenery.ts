@@ -1,5 +1,5 @@
 import { ROAD_BOTTOM, ROAD_TOP, roadScale, roadToScreen } from './road';
-import { drawGridAir, drawGridRoad, drawGridScenery, drawGridSky, gridLayers } from './gridworld';
+import { drawGridAir, drawGridRoad, drawGridScenery, drawGridSky, drawSkyBeams, gridLayers } from './gridworld';
 import { blit, cloud, Ctx, glow, Layer, makeLayer, pick, Rng, seeded, vertical, wrapCloud } from './paint';
 import { quality } from './quality';
 import { Realm, StageConfig } from './types';
@@ -742,6 +742,24 @@ function drawEarthSky(ctx: Ctx, stage: StageConfig, time: number, width: number)
       ctx.fillRect(0, 0, width, 268);
     }
   }
+}
+
+const SPACE = '#01030a';
+const FADE = 420;
+
+export function drawSkyAbove(ctx: Ctx, stage: StageConfig, camX: number, time: number, width: number, lift: number, realm: Realm): void {
+  ctx.fillStyle = SPACE;
+  ctx.fillRect(0, -lift, width, lift + 1);
+  if (realm === 'earth') {
+    ctx.fillStyle = vertical(ctx, -FADE, 0, [[0, SPACE], [1, (SKIES[stage.id] ?? SKIES[1])[0][1]]]);
+    ctx.fillRect(0, -Math.min(lift, FADE), width, Math.min(lift, FADE) + 1);
+  }
+  ctx.fillStyle = '#cfe3ff';
+  for (let i = 0; i < 40; i++) {
+    const y = -((i * 47) % 600);
+    if (y > -lift) ctx.fillRect((((i * 211 - camX * 0.03) % width) + width) % width, y, 1.8, 1.8);
+  }
+  if (realm === 'grid') drawSkyBeams(ctx, stage, camX, time, width, -lift, 0);
 }
 
 function drawBetweenLayers(ctx: Ctx, stage: StageConfig, camX: number, time: number, width: number): void {

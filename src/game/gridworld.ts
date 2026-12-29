@@ -438,6 +438,12 @@ export function drawGridSky(ctx: Ctx, stage: StageConfig, camX: number, time: nu
     if (ctx.globalAlpha > 0) ctx.fillRect((i * 173.3) % width, (i * 41.7) % (base * 0.55), 1.4, 1.4);
   }
   ctx.globalAlpha = 1;
+  drawSkyBeams(ctx, stage, camX, time, width, 0, base);
+}
+
+export function drawSkyBeams(ctx: Ctx, stage: StageConfig, camX: number, time: number, width: number, top: number, bottom: number): void {
+  const a = rgbOf(stage.primaryColor);
+  const b = rgbOf(stage.secondaryColor);
   for (let i = 0; i < 3; i++) {
     const x = (((i * 520 + 230 - camX * 0.04) % (width + 200)) + width + 200) % (width + 200) - 100;
     const w = 9 + Math.sin(time * 1.4 + i * 2) * 3;
@@ -446,9 +452,9 @@ export function drawGridSky(ctx: Ctx, stage: StageConfig, camX: number, time: nu
     g.addColorStop(0.5, `rgba(${i % 2 ? b : a}, 0.3)`);
     g.addColorStop(1, `rgba(${a}, 0)`);
     ctx.fillStyle = g;
-    ctx.fillRect(x - w * 4, 0, w * 8, base);
+    ctx.fillRect(x - w * 4, top, w * 8, bottom - top);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-    ctx.fillRect(x - 0.7, 0, 1.4, base);
+    ctx.fillRect(x - 0.7, top, 1.4, bottom - top);
   }
 }
 

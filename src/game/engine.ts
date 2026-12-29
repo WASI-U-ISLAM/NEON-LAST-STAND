@@ -50,7 +50,7 @@ import { VARIANTS } from './characters';
 import { blockSpan, buildSkyBlocks, drawSkyBlock, SkyBlock } from './skyway';
 import { Controls } from './controls';
 import { quality } from './quality';
-import { prepareScenery, touchScenery } from './scenery';
+import { drawSkyAbove, prepareScenery, touchScenery } from './scenery';
 import { BIKE_NAMES, CAR_NAMES, JET_NAMES, TURRET_MOUNT } from './vehicles';
 import { GAME_TITLE } from './title';
 import { FIGHTERS, SHOP_ITEMS, STAGES } from './stages';
@@ -200,6 +200,7 @@ export class LastStandGame {
   private portals: Portal[] = [];
   private warp: { t: number; x: number; from: Realm } | null = null;
   private flights: [Flight | null, Flight | null] = [null, null];
+  private outOfFuel = [false, false];
   private reserve: Enemy[] = [];
   private reserveTimer = 0;
   private queueTimer = 0;
@@ -483,6 +484,7 @@ export class LastStandGame {
     this.raceFinishTimer = 0;
     this.swings = [null, null];
     this.flights = [null, null];
+    this.outOfFuel = [false, false];
     this.reserve = [];
     this.impacts = [];
     this.holdTimer = 0;
@@ -1071,6 +1073,7 @@ export class LastStandGame {
         p.x = Math.max(34, Math.min(stage.length - 34, p.x + push * drive * dt));
       }
       this.enforceStageChallenges(p);
+      if (p.z <= p.groundZ + 5) this.outOfFuel[p.slot] = false;
       if (p.riding) this.trackJump(p, dt);
       this.updateTurret(p, dt);
     }
@@ -1376,6 +1379,7 @@ export class LastStandGame {
     if (this.waitForFight(p)) return null;
     const roadX = this.toRoad(p.x, p.y);
     const flying = p.z > p.groundZ + 5;
+    if (flying && this.outOfFuel[p.slot]) return null;
     return (
       this.roadChallenges.find(
         (c) => c.kind === 'skyway' && roadX > c.x - c.half - (flying ? 420 : 210) && roadX < (flying ? c.x + c.half - 80 : c.x - c.half + 60)
@@ -1464,6 +1468,7 @@ export class LastStandGame {
       this.flights[p.slot] = null;
       p.state = 'jump';
       p.fling = 0;
+      this.outOfFuel[p.slot] = true;
       this.jumpsUsed[p.slot] = 2;
       this.addFloater(p.x, p.y, p.z + 96, 'OUT OF FUEL!', '#ff3b3b', 1.2);
     }
@@ -4795,14 +4800,8 @@ export class LastStandGame {
     }
     ctx.save();
     if (this.camY > 0.5) {
-      ctx.fillStyle = '#01030a';
-      ctx.fillRect(0, 0, W, this.camY + 1);
-      ctx.fillStyle = '#cfe3ff';
-      for (let i = 0; i < 40; i++) {
-        const sy = this.camY - ((i * 47) % 600);
-        if (sy > 0) ctx.fillRect((((i * 211 - this.camX * 0.03) % W) + W) % W, sy, 1.8, 1.8);
-      }
       ctx.translate(0, this.camY);
+      drawSkyAbove(ctx, stage, this.camX, this.time, W, this.camY, this.realm);
     }
     if (this.warp) {
       this.renderBackdrop(ctx, this.warp.from);
@@ -5351,11 +5350,13 @@ export class LastStandGame {
         ctx.fillRect(hx + 180, hy + 63, 96, 10);
         ctx.fillStyle = p.boosting ? '#ffffff' : '#ff9500';
         ctx.fillRect(hx + 180, hy + 63, (96 * p.boost) / 100, 10);
-        ctx.fillStyle = 'rgba(7, 10, 26, 0.8)';
-        ctx.fillRect(hx, hy + (p.comboHits >= 2 ? 113 : 89), 286, 21);
-        ctx.fillStyle = '#ffe600';
-        ctx.font = 'bold 14px monospace';
-        ctx.fillText(`JUMP SCORE ${p.jumpScore}   BEST ${p.bestJump}`, hx + 10, hy + (p.comboHits >= 2 ? 128 : 104));
+        if (!this.pov) {
+          ctx.fillStyle = 'rgba(7, 10, 26, 0.8)';
+          ctx.fillRect(hx, hy + (p.comboHits >= 2 ? 113 : 89), 286, 21);
+          ctx.fillStyle = '#ffe600';
+          ctx.font = 'bold 14px monospace';
+          ctx.fillText(`JUMP SCORE ${p.jumpScore}   BEST ${p.bestJump}`, hx + 10, hy + (p.comboHits >= 2 ? 128 : 104));
+        }
       }
       this.clickZones.push({
         x: hx,
