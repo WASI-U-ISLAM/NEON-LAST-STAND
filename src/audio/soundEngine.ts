@@ -32,8 +32,6 @@ class SoundEngine {
   private schedulerId: number | null = null;
 
   private userMuted = false;
-  private sdkMuted = false;
-  private adMuted = false;
   private hidden = false;
   private musicVolume = 0.6;
   private sfxVolume = 0.65;
@@ -70,7 +68,7 @@ class SoundEngine {
   }
 
   public isMuted(): boolean {
-    return this.userMuted || this.sdkMuted || this.adMuted || this.hidden;
+    return this.userMuted || this.hidden;
   }
 
   public isUserMuted(): boolean {
@@ -83,18 +81,8 @@ class SoundEngine {
     return this.userMuted;
   }
 
-  public setSdkMuted(muted: boolean): void {
-    this.sdkMuted = muted;
-    this.applyVolumes();
-  }
-
   public setHidden(hidden: boolean): void {
     this.hidden = hidden;
-    this.applyVolumes();
-  }
-
-  public setAdMuted(muted: boolean): void {
-    this.adMuted = muted;
     this.applyVolumes();
   }
 

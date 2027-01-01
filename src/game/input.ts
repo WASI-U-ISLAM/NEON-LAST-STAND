@@ -28,6 +28,7 @@ export class InputManager {
   private touchHeld = new Set<string>();
   private touchTaps = new Set<string>();
   private keyMap = new Map<string, string>();
+  private heldAs = new Map<string, string>(); // what each key meant when it went down
   public remap = true;
   private textEntryEnabled = false;
   private textInput: string[] = [];
@@ -60,6 +61,7 @@ export class InputManager {
       }
       const code = this.translate(e.code);
       if (code) {
+        this.heldAs.set(e.code, code);
         if (!this.keys.has(code) && !e.repeat) this.pressedKeys.add(code);
         this.keys.add(code);
       }
@@ -68,7 +70,8 @@ export class InputManager {
 
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
-      this.keys.delete(this.translate(e.code));
+      this.keys.delete(this.heldAs.get(e.code) ?? this.translate(e.code));
+      this.heldAs.delete(e.code);
     });
 
     window.addEventListener('blur', () => {
@@ -86,7 +89,6 @@ export class InputManager {
 
   public setKeyMap(map: Map<string, string>): void {
     this.keyMap = map;
-    this.keys.clear();
   }
 
   public setStick(x: number, y: number): void {

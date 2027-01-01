@@ -44,11 +44,12 @@ export interface PovInput {
   heavy: boolean;
   dodge: boolean;
   jump: boolean;
+  blast: boolean; // the special weapon lands now
 }
 
 interface Block {
   bar: boolean; // spans the whole way
-  over?: boolean; // jet only: fly over it (true) or under it (false)
+  span?: [number, number]; // jet only: how low and how high it reaches
   lane: number;
   half: number;
   depth: number;
@@ -58,15 +59,20 @@ interface Block {
 export interface PovHooks {
   hurt: (damage: number) => void;
   kill: () => void;
+  dodged: () => void;
   sfx: (id: 'discThrow' | 'heavyHit' | 'shatter' | 'jump' | 'punch') => void;
 }
 
 const HORIZON = 188;
 const GROUND = 500;
 const RAIDER_HP = 4;
-const AIM_WIDTH = { foot: 0.2, cycle: 0.17, car: 0.22, plane: 0.21 }; // how far off centre a shot still hits
+const AIM_WIDTH = { foot: 0.2, cycle: 0.21, car: 0.29, plane: 0.26 }; // how far off centre a shot still hits
 const CLIMB = 70; // how much one unit of altitude lifts the jet
-const CLEAR_AT = 0.2;
+const FLIGHT = 60; // height of a level jet
+const MAGAZINE = 12;
+const DISCS = 2;
+// Same bulk as in the side view
+const BULK = { foot: [1, 1], cycle: [1.62, 1.28], car: [1.48, 1.4], plane: [1.3, 1.3] } as const;
 const ROLL = 0.52; // how fast the road comes at you
 
 interface Roadside {
@@ -121,6 +127,10 @@ const JUMP_TIME = 0.85;
 export class PovFight {
   public kills = 0;
   public locked = 0;
+  public reloading = false;
+  public discs = DISCS;
+  private ammo = MAGAZINE;
+  private idle = 0;
   public hint = '';
   private raiders: Raider[] = [];
   private shots: Shot[] = [];
@@ -154,6 +164,10 @@ export class PovFight {
     return this.kills >= this.goal && this.raiders.length === 0;
   }
 
+  public get ammoShare(): number {
+    return this.ammo / MAGAZINE;
+  }
+
   private get flying(): boolean {
     return this.stage.mode === 'plane';
   }
@@ -163,6 +177,10 @@ export class PovFight {
   }
 
   public update(dt: number, inp: PovInput, hooks: PovHooks): void {
+    this.idle += dt;
+    this.ammo = Math.min(MAGAZINE, this.ammo + dt * (this.reloading ? 6.5 : this.idle > 0.6 ? 2 : 0));
+    if (this.ammo >= MAGAZINE) this.reloading = false;
+    this.discs = Math.min(DISCS, this.discs + dt * 0.55);
     this.fireCooldown -= dt;
     this.heavyCooldown -= dt;
     this.dodgeCooldown -= dt;
@@ -201,9 +219,17 @@ export class PovFight {
       .filter((r) => r.hp > 0 && r.depth < 0.9 && Math.abs(r.lane - this.lane) < AIM_WIDTH[this.stage.mode])
       .sort((a, b) => a.depth - b.depth)[0];
     this.locked = target?.id ?? 0;
-    const heavy = inp.heavy && this.heavyCooldown <= 0;
-    if (heavy || (inp.fire && this.fireCooldown <= 0)) {
-      if (heavy) this.heavyCooldown = 0.9;
+    if (inp.blast) this.blast(hooks);
+    const heavy = inp.heavy && this.heavyCooldown <= 0 && this.discs >= 1;
+    if (heavy || (inp.fire && this.fireCooldown <= 0 && !this.reloading)) {
+      if (heavy) {
+        this.heavyCooldown = 0.3;
+        this.discs -= 1;
+      } else {
+        this.ammo -= 1;
+        this.idle = 0;
+        if (this.ammo < 1) this.reloading = true;
+      }
       this.fireCooldown = 0.16;
       this.recoil = 1;
       this.shots.push({ mine: true, lane: this.lane, depth: 0.04, target: 0, damage: heavy ? 3 : 1, spent: false, alt: this.alt });
@@ -221,8 +247,42 @@ export class PovFight {
     this.sparks = this.sparks.filter((s) => s.t < 1);
   }
 
+  // Half of every rival's strength, all at once
+  private blast(hooks: PovHooks): void {
+    this.jolt = 0.3;
+    for (const r of this.raiders) if (r.hp > 0 && r.depth < 0.95) this.wound(r, RAIDER_HP / 2, hooks);
+  }
+
+  private wound(r: Raider, damage: number, hooks: PovHooks): void {
+    r.hp -= damage;
+    r.flash = 0.1;
+    this.sparks.push({ lane: r.lane, depth: r.depth, t: 0.5, color: '#ffffff' });
+    hooks.sfx('heavyHit');
+    if (r.hp > 0) return;
+    this.kills++;
+    this.sparks.push({ lane: r.lane, depth: r.depth, t: 0, color: r.color });
+    hooks.sfx('shatter');
+    hooks.kill();
+  }
+
   private get height(): number {
     return this.jump > 0 ? Math.sin((Math.PI * this.jump) / JUMP_TIME) : 0;
+  }
+
+  // Every one of these can be passed over, under or beside
+  private addSkyBlocks(roll: number): void {
+    const level = (alt: number): number => FLIGHT + alt * CLIMB;
+    const add = (lane: number, half: number, lo: number, hi: number) => this.blocks.push({ bar: false, span: [lo, hi], lane, half, depth: 1, passed: false });
+    const near = Math.max(-0.6, Math.min(0.6, this.lane * 0.9));
+    if (roll < 0.35) add(near, 0.5, level(-0.34), level(0.34));
+    else if (roll < 0.6) {
+      add(near - 0.5, 0.3, -160, level(0.25));
+      add(near + 0.5, 0.3, level(-0.25), 330);
+    } else if (roll < 0.8) add(near, 0.34, -160, level(0.4));
+    else {
+      add(near - 0.35, 0.3, level(0.1), level(0.62));
+      add(near + 0.35, 0.3, level(-0.62), level(-0.1));
+    }
   }
 
   private updateBlocks(dt: number, hooks: PovHooks): void {
@@ -230,7 +290,7 @@ export class PovFight {
     if (this.blockIn <= 0 && this.kills < this.goal) {
       this.blockIn = [3.6, 2.7, 2.0][this.difficulty] * (0.8 + Math.random() * 0.45);
       const roll = Math.random();
-      if (this.flying && roll < 0.64) this.blocks.push({ bar: true, over: roll < 0.32, lane: 0, half: 1.25, depth: 1, passed: false });
+      if (this.flying) this.addSkyBlocks(roll);
       else if (roll < 0.45) this.blocks.push({ bar: true, lane: 0, half: 1.18, depth: 1, passed: false });
       else if (roll < 0.75) {
         const lane = Math.max(-0.75, Math.min(0.75, this.lane * 0.9 + (Math.random() - 0.5) * 0.3));
@@ -245,8 +305,9 @@ export class PovFight {
       if (b.passed || b.depth > 0.075) continue;
       b.passed = true;
       const inWay = b.bar || Math.abs(b.lane - this.lane * 0.9) < b.half + 0.1;
-      const clear = b.over === undefined ? this.height > 0.38 : b.over ? this.alt > CLEAR_AT : this.alt < -CLEAR_AT;
-      if (!inWay || (b.bar && clear)) continue;
+      const jet = FLIGHT + this.alt * CLIMB;
+      const clear = b.span ? jet > b.span[1] + 5 || jet < b.span[0] - 5 : b.bar && this.height > 0.38;
+      if (!inWay || clear) continue;
       hooks.hurt(14);
       hooks.sfx('heavyHit');
       this.word = 'CRASH!';
@@ -268,7 +329,7 @@ export class PovFight {
       lane,
       goal: lane,
       depth: 1.1,
-      hold: 0.28 + Math.random() * 0.24,
+      hold: 0.22 + Math.random() * 0.2,
       hp: RAIDER_HP,
       cooldown: 1 + Math.random() * 0.8,
       aim: 0,
@@ -294,7 +355,7 @@ export class PovFight {
     r.up = Math.max(0, Math.min(1, r.up + (r.aim > 0 || r.hot > 0 ? 6 : -3) * dt));
     if (r.weave <= 0 && r.aim <= 0) {
       r.weave = 1.1 + Math.random() * 1.4;
-      const free = [-0.75, -0.4, 0, 0.4, 0.75].filter((l) => !this.raiders.some((o) => o !== r && o.hp > 0 && Math.abs(o.goal - l) < 0.3));
+      const free = [-0.75, -0.4, 0, 0.4, 0.75].filter((l) => !this.raiders.some((o) => o !== r && o.hp > 0 && Math.abs(o.goal - l) < (this.stage.mode === 'car' ? 0.55 : 0.38)));
       r.goal = free.length ? free[Math.floor(Math.random() * free.length)] : r.lane;
     }
     r.depth += (r.hold - r.depth) * Math.min(1, dt * 1.5);
@@ -304,7 +365,7 @@ export class PovFight {
     if (r.aim > 0) {
       r.aim -= dt;
       if (r.aim <= 0) {
-        this.shots.push({ mine: false, lane: this.lane + (Math.random() - 0.5) * 0.12, depth: r.depth - 0.03, target: r.id, damage: 11, spent: false, alt: this.alt });
+        this.shots.push({ mine: false, lane: this.lane + (Math.random() - 0.5) * 0.12, depth: r.depth - 0.03, target: r.id, damage: 17, spent: false, alt: this.alt });
         r.hot = 0.45;
         r.cooldown = [2.4, 1.8, 1.35][this.difficulty] + Math.random() * 0.7;
         hooks.sfx('punch');
@@ -325,16 +386,7 @@ export class PovFight {
         );
         if (!r) continue;
         s.spent = true;
-        r.hp -= s.damage;
-        r.flash = 0.1;
-        this.sparks.push({ lane: r.lane, depth: r.depth, t: 0.5, color: '#ffffff' });
-        hooks.sfx('heavyHit');
-        if (r.hp <= 0) {
-          this.kills++;
-          this.sparks.push({ lane: r.lane, depth: r.depth, t: 0, color: r.color });
-          hooks.sfx('shatter');
-          hooks.kill();
-        }
+        this.wound(r, s.damage, hooks);
       } else {
         s.depth -= dt * 0.72;
         if (s.depth > 0.04) continue;
@@ -343,6 +395,7 @@ export class PovFight {
         if (this.dodge > 0) {
           this.word = 'DODGED!';
           this.notice = 0.7;
+          if (near) hooks.dodged();
         }
         else if (near) hooks.hurt(s.damage);
       }
@@ -412,10 +465,19 @@ export class PovFight {
     ctx.fillRect(W / 2 - plate, 84, plate * 2, 48);
     ctx.fillStyle = '#ffe600';
     ctx.font = 'bold 18px monospace';
-    ctx.fillText(`AMBUSH // ${this.kills} / ${this.goal} DOWN`, W / 2, 104);
+    ctx.fillText('AMBUSH', W / 2, 102);
+    ctx.fillStyle = '#26304e';
+    ctx.fillRect(W / 2 - 110, 128, 220, 3);
+    ctx.fillStyle = '#ffe600';
+    ctx.fillRect(W / 2 - 110, 128, (220 * this.kills) / this.goal, 3);
     ctx.fillStyle = '#cfd8ff';
     ctx.font = 'bold 12px monospace';
-    ctx.fillText(this.hint, W / 2, 124);
+    ctx.fillText(this.hint, W / 2, 120);
+    if (this.reloading) {
+      ctx.fillStyle = '#ff9500';
+      ctx.font = 'bold 15px monospace';
+      ctx.fillText('RELOADING', W / 2, 152);
+    }
     if (this.notice > 0) {
       ctx.fillStyle = this.word === 'CRASH!' ? '#ff3b3b' : '#6eff3d';
       ctx.font = '900 26px monospace';
@@ -717,12 +779,15 @@ export class PovFight {
     const far = this.project(b.lane, back, W);
     const rise = riseOf(b.depth, 0, 0.42, 0.97);
     // Height range of the finished obstacle
-    const [lo, hi] = b.over === undefined ? (this.flying ? [-60, 190] : [0, b.bar ? 36 : 96]) : b.over ? [-150, 60 + CLIMB * CLEAR_AT - 8] : [60 - CLIMB * CLEAR_AT + 8, 320];
-    const post = this.flying && !b.bar;
-    const h0 = post ? 60 - (60 - lo) * rise : b.over === false ? hi - (hi - lo) * rise : lo;
-    const h1 = post ? 60 + (hi - 60) * rise : b.over === false ? hi : lo + (hi - lo) * rise;
+    const [lo, hi] = b.span ?? [0, b.bar ? 36 : 96];
+    const hangs = hi > 300;
+    const loose = !!b.span && lo > -100 && !hangs;
+    const mid = (lo + hi) / 2;
+    const h0 = loose ? mid - (mid - lo) * rise : hangs ? hi - (hi - lo) * rise : lo;
+    const h1 = loose ? mid + (hi - mid) * rise : hangs ? hi : lo + (hi - lo) * rise;
+    const under = !!b.span && h0 * near.k > near.y - HORIZON - 74;
     const half = b.half * (b.bar ? 1 : 0.35 + 0.65 * Math.min(1, rise));
-    const color = b.bar ? (b.over === false ? '#ff5ad0' : '#ffc21a') : '#ff5a3c';
+    const color = b.bar ? '#ffc21a' : '#ff5a3c';
     const edge = (p: typeof near, side: number, h: number): Pt => {
       const q = this.project(b.lane + side * half, p === near ? b.depth : back, W);
       return [q.x, q.y - h * q.k];
@@ -744,7 +809,7 @@ export class PovFight {
       ctx.globalAlpha = alpha;
     }
     if (rise > 0.03) {
-      if (b.over === false) quad([edge(far, -1, h0), edge(far, 1, h0), edge(near, 1, h0), edge(near, -1, h0)], '#1b2438');
+      if (under || hangs) quad([edge(far, -1, h0), edge(far, 1, h0), edge(near, 1, h0), edge(near, -1, h0)], '#1b2438');
       else quad([edge(far, -1, h1), edge(far, 1, h1), edge(near, 1, h1), edge(near, -1, h1)], '#3a4764');
       const face = (u: number, v: number): Pt => edge(near, u * 2 - 1, h0 + (h1 - h0) * v);
       quad([face(0, 0), face(1, 0), face(1, 1), face(0, 1)], '#10182a');
@@ -757,7 +822,7 @@ export class PovFight {
       ctx.beginPath();
       const bars = b.bar ? 16 : 6;
       for (let i = 1; i < bars; i++) {
-        const [from, to] = b.over === false ? [0.05, 0.3 + ((i * 37) % 40) / 100] : [0.95, 0.7 - ((i * 37) % 40) / 100];
+        const [from, to] = hangs ? [0.05, 0.3 + ((i * 37) % 40) / 100] : [0.95, 0.7 - ((i * 37) % 40) / 100];
         ctx.moveTo(...face(i / bars, from));
         ctx.lineTo(...face(i / bars, to));
       }
@@ -766,20 +831,20 @@ export class PovFight {
       ctx.globalAlpha = alpha * (1 - scan);
       ctx.strokeStyle = '#ffffff';
       ctx.beginPath();
-      ctx.moveTo(...face(0, b.over === false ? scan : 1 - scan));
-      ctx.lineTo(...face(1, b.over === false ? scan : 1 - scan));
+      ctx.moveTo(...face(0, hangs ? scan : 1 - scan));
+      ctx.lineTo(...face(1, hangs ? scan : 1 - scan));
       ctx.stroke();
       ctx.globalAlpha = alpha;
       glowLine(ctx, [face(0, 0), face(0, 1), face(1, 1), face(1, 0), face(0, 0)], color, Math.max(1.5, 3.2 * near.k));
     }
-    if (b.depth < 0.8 && b.depth > 0.1) {
+    if (!this.flying && b.depth < 0.8 && b.depth > 0.1) {
       const size = Math.round(13 + 13 * near.k);
-      const ly = b.over === false ? near.y - h0 * near.k + size + 4 : near.y - (h1 + 12) * near.k;
+      const ly = near.y - (h1 + 12) * near.k;
       ctx.globalAlpha = 0.75 + 0.25 * Math.sin(time * 16);
       ctx.textAlign = 'center';
       ctx.fillStyle = color;
       ctx.font = `900 ${size}px monospace`;
-      ctx.fillText(b.over === undefined ? (b.bar ? 'JUMP!' : '< STEER >') : b.over ? 'FLY UP!' : 'FLY DOWN!', b.bar ? W / 2 - this.lane * 20 : near.x, Math.max(190, ly));
+      ctx.fillText(b.bar ? 'JUMP!' : '< STEER >', b.bar ? W / 2 - this.lane * 20 : near.x, Math.max(190, ly));
     }
     ctx.restore();
   }
@@ -791,12 +856,13 @@ export class PovFight {
     const dead = r.hp <= 0;
     const lift = mode === 'plane' ? 60 + Math.sin(time * 2 + r.id) * 14 - r.wreck * r.wreck * 70 : 0;
     const over = this.blocks.find((b) => Math.abs(b.depth - r.depth) < 0.075 && (b.bar || Math.abs(b.lane - r.lane) < b.half + 0.2));
-    const clear = over ? Math.cos(((over.depth - r.depth) / 0.075) * (Math.PI / 2)) * (over.over === false ? -64 : over.bar ? 58 : 118) : 0;
+    const clear = over ? Math.cos(((over.depth - r.depth) / 0.075) * (Math.PI / 2)) * (over.span ? (over.span[1] < 120 ? over.span[1] - 8 : over.span[0] - 118) : over.bar ? 58 : 118) : 0;
     const hop = dead && mode !== 'plane' ? Math.sin(Math.min(1, r.wreck * 1.4) * Math.PI) * 46 : clear;
     const bounce = mode === 'plane' || dead ? 0 : Math.sin(time * 31 + r.id * 2) * 0.7;
 
-    if (mode !== 'plane') {
-      const half = (mode === 'car' ? 66 : 26) * k;
+    const [wide, tall] = BULK[mode];
+    if (mode !== 'plane' && hop > 4) {
+      const half = (mode === 'car' ? 66 : 26) * k * wide;
       const g = ctx.createRadialGradient(x, y, 0, x, y, half);
       g.addColorStop(0, 'rgba(0, 0, 0, 0.75)');
       g.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -806,20 +872,13 @@ export class PovFight {
       ctx.fillStyle = g;
       ctx.fillRect(x - half, y - half, half * 2, half * 2);
       ctx.restore();
-      ctx.save();
-      ctx.globalAlpha = 0.16;
-      ctx.fillStyle = '#ff4a3a';
-      ctx.beginPath();
-      ctx.ellipse(x, y + 7 * k, half * 0.9, 5 * k, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
     }
 
     if (r.hp <= 2) this.drawSmoke(ctx, x, y - (lift + 34 + hop) * k, k, time + r.id, dead);
 
     ctx.save();
     ctx.translate(x, y - (lift + hop + bounce) * k);
-    ctx.scale(k, k);
+    ctx.scale(k * wide, k * tall);
     const steer = Math.max(-0.35, Math.min(0.35, (r.goal - r.lane) * 0.6)) * (r.evade > 0 ? 1.6 : 0.5);
     if (dead && mode !== 'plane') ctx.translate(0, -24);
     ctx.rotate(dead ? r.spin * r.wreck * 4.2 : steer);
@@ -853,8 +912,8 @@ export class PovFight {
       return;
     }
     if (r.id === this.locked) {
-      const cy = y - (lift + (mode === 'plane' ? 0 : 42)) * k;
-      const s = 44 * k + 8;
+      const cy = y - (lift + (mode === 'plane' ? 0 : 42 * tall)) * k;
+      const s = 44 * k * tall + 8;
       ctx.strokeStyle = '#ffe600';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -1160,7 +1219,8 @@ export class PovFight {
       ctx.arc(s * 27, -12, 4.6, 0, Math.PI * 2);
       ctx.fill();
     }
-    glowLine(ctx, [[-56, -17], [-44, -9], [44, -9], [56, -17]], color, 1.4);
+    glowLine(ctx, [[-56, -17], [-44, -9], [44, -9], [56, -17]], color, 2);
+    glowLine(ctx, [[-57, -15], [-57, -29], [-49, -38], [-34, -41], [-26, -53], [-14, -58], [14, -58], [26, -53], [34, -41], [49, -38], [57, -29], [57, -15]], color, 2.2);
   }
 
   private drawCockpit(ctx: CanvasRenderingContext2D, W: number, H: number, time: number, look: FighterLook): void {

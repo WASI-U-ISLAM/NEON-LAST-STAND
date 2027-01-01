@@ -876,28 +876,30 @@ function drawAnchors(ctx: CanvasRenderingContext2D, c: RoadChallenge, camX: numb
 }
 
 const GATE_HEX: Pt[] = [[1, 0.5], [0.75, 1], [0.25, 1], [0, 0.5], [0.25, 0], [0.75, 0]];
-const GATE_HALF = 52; // half its length along the road
-const GATE_HEIGHT = 1.6; // in the same unit as the key gate's wall
+const GATE_W = 344;
+const GATE_H = 298;
+const GATE_SLANT = 0.045; // turned a little, so its foot runs across the road
+const GATE_DEEP: Pt = [26, -9]; // thickness of the frame on screen
+const GATE_FLOOR = 404;
+const GATE_SKY = 280;
 
-function gatePoint(roadX: number, camX: number, viewW: number, u: number, v: number, size: number): Pt {
-  return wallPoint(roadX, camX, viewW, 0.5 + (u - 0.5) * size, v * size * GATE_HEIGHT);
+// u, v run over the gate's face; grow scales it round its middle
+function gatePoint(x: number, camX: number, u: number, v: number, grow: number, onRoad: boolean, back = 0): Pt {
+  const a = (u - 0.5) * GATE_W * grow;
+  const near = 1 + ((u - 0.5) * 0.08 * Math.min(1, grow));
+  const middle = onRoad ? GATE_FLOOR - (GATE_H / 2) * Math.min(1, grow) : GATE_SKY;
+  return [x - camX + a + GATE_DEEP[0] * back, middle + a * GATE_SLANT - (v - 0.5) * GATE_H * grow * near + GATE_DEEP[1] * back];
 }
 
-export function traceRoadPortal(ctx: CanvasRenderingContext2D, x: number, camX: number, viewW: number, size: number, half = GATE_HALF): void {
-  const mouth = (rx: number) => GATE_HEX.map(([u, v]) => gatePoint(rx, camX, viewW, u, v, size));
-  const a = mouth(x - half);
-  const b = mouth(x + half);
+function traceHex(ctx: CanvasRenderingContext2D, at: (u: number, v: number) => Pt, k = 1, reverse = false): void {
+  const pts = GATE_HEX.map(([u, v]) => at(0.5 + (u - 0.5) * k, 0.5 + (v - 0.5) * k));
+  (reverse ? pts.reverse() : pts).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+}
+
+export function traceRoadPortal(ctx: CanvasRenderingContext2D, x: number, camX: number, grow: number, onRoad: boolean): void {
   ctx.beginPath();
-  const parts: Pt[][] = [a, b, ...a.map((p, i): Pt[] => [p, a[(i + 1) % 6], b[(i + 1) % 6], b[i]])];
-  for (const part of parts) {
-    let area = 0;
-    part.forEach(([px, py], i) => {
-      const [qx, qy] = part[(i + 1) % part.length];
-      area += px * qy - qx * py;
-    });
-    (area < 0 ? [...part].reverse() : part).forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
-    ctx.closePath();
-  }
+  traceHex(ctx, (u, v) => gatePoint(x, camX, u, v, grow, onRoad));
 }
 
 function neonStroke(ctx: CanvasRenderingContext2D, color: string, width: number): void {
@@ -911,123 +913,139 @@ function neonStroke(ctx: CanvasRenderingContext2D, color: string, width: number)
   ctx.globalAlpha = alpha;
 }
 
+const portalColors = (p: Portal): [string, string] => (p.to === 'earth' ? ['#ffd9a0', '#ff8a2b'] : ['#b8f6ff', '#22c8ff']);
+const INNER = 0.87; // inner edge of the double frame
+
 export function drawRoadPortal(ctx: CanvasRenderingContext2D, p: Portal, camX: number, viewW: number, time: number, onRoad: boolean, inside: () => void): void {
   if (p.open <= 0.01) return;
   const e = 1 - Math.pow(1 - p.open, 3);
-  const [hot, rim] = p.to === 'earth' ? ['#ffd9a0', '#ff9b3d'] : ['#b8f6ff', '#22c8ff'];
-  const at = (rx: number, u: number, v: number): Pt => gatePoint(rx, camX, viewW, u, v, e);
-  const mid = camX + viewW / 2;
-  const near = p.x > mid ? p.x - GATE_HALF : p.x + GATE_HALF;
-  const far = p.x > mid ? p.x + GATE_HALF : p.x - GATE_HALF;
+  const [hot, rim] = portalColors(p);
+  const at = (u: number, v: number): Pt => gatePoint(p.x, camX, u, v, e, onRoad);
+  const behind = (u: number, v: number): Pt => gatePoint(p.x, camX, u, v, e, onRoad, 1);
   ctx.save();
   ctx.lineJoin = 'round';
 
-  const [left] = at(p.x - 230, 0.5, 0);
-  const [right] = at(p.x + 230, 0.5, 0);
-  const spill = ctx.createLinearGradient(left, 0, right, 0);
-  spill.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  spill.addColorStop(0.5, rim);
-  spill.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.globalAlpha = onRoad ? 0.4 * e : 0;
-  poly(ctx, [at(p.x - 230, 0.14, 0), at(p.x + 230, 0.14, 0), at(p.x + 230, 0.86, 0), at(p.x - 230, 0.86, 0)], spill);
-  ctx.globalAlpha = 1;
+  const [mx, my] = at(0.5, 0.5);
+  const halo = ctx.createRadialGradient(mx, my, 60 * e, mx, my, 290 * e);
+  halo.addColorStop(0, rim);
+  halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.globalAlpha = 0.3 * e;
+  ctx.fillStyle = halo;
+  ctx.fillRect(mx - 300, my - 300, 600, 600);
 
+  if (onRoad) {
+    // Light spilling over the road in front of the foot
+    const [lx, ly] = at(0.22, 0);
+    const [rx, ry] = at(0.78, 0);
+    const spill = ctx.createLinearGradient(0, Math.min(ly, ry), 0, ry + 84);
+    spill.addColorStop(0, rim);
+    spill.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.globalAlpha = 0.45 * e;
+    poly(ctx, [[lx, ly], [rx, ry], [rx + 46, ry + 84], [lx - 60, ly + 84]], spill);
+  }
+
+  // Far edge and the walls of the frame
+  ctx.globalAlpha = 1;
+  GATE_HEX.forEach(([u, v], i) => {
+    const [u1, v1] = GATE_HEX[(i + 1) % 6];
+    poly(ctx, [at(u, v), at(u1, v1), behind(u1, v1), behind(u, v)], i % 2 ? '#1a1d2c' : '#10131f');
+  });
+  ctx.globalAlpha = 0.55;
+  ctx.beginPath();
+  traceHex(ctx, behind);
+  neonStroke(ctx, rim, 2);
+
+  ctx.globalAlpha = 1;
   ctx.save();
-  traceRoadPortal(ctx, p.x, camX, viewW, e);
+  ctx.beginPath();
+  traceHex(ctx, at, INNER);
   ctx.clip();
   inside();
-  ctx.globalAlpha = 0.14;
+  ctx.globalAlpha = 0.16;
   ctx.fillStyle = rim;
-  ctx.fillRect(0, 0, viewW, 540);
-  ctx.restore();
-
-  for (let i = 0; i < 6; i++) {
-    if (i === 4 && onRoad) continue;
-    const [u0, v0] = GATE_HEX[i];
-    const [u1, v1] = GATE_HEX[(i + 1) % 6];
+  ctx.fillRect(0, -200, viewW, 940);
+  // Honeycomb over the other world
+  const cell = 25;
+  for (const lit of [false, true]) {
     ctx.beginPath();
-    for (let row = 0; row < 2; row++) {
-      for (let col = -2; col <= 2; col++) {
-        const cx = col * 35 + (row % 2 ? 17.5 : 0);
-        if (Math.abs(cx) > GATE_HALF - 14) continue;
+    for (let col = -5; col <= 5; col++) {
+      for (let row = -4; row <= 4; row++) {
+        const glow = Math.sin(col * 12.9 + row * 78.2 + Math.floor(time * 1.4 + col * 0.37) * 3.1) > 0.72;
+        if (glow !== lit) continue;
+        const cx = col * cell * 1.5;
+        const cy = (row + (col & 1 ? 0.5 : 0)) * cell * 1.732;
         for (let k = 0; k < 6; k++) {
-          const a = Math.PI / 6 + (k * Math.PI) / 3;
-          const t = (row + 0.5) / 2 + Math.sin(a) * 0.27;
-          const [x, y] = at(p.x + cx + Math.cos(a) * 18.5, u0 + (u1 - u0) * t, v0 + (v1 - v0) * t);
+          const a = (k * Math.PI) / 3;
+          const [x, y] = at(0.5 + (cx + Math.cos(a) * cell * 0.95) / GATE_W, 0.5 + (cy + Math.sin(a) * cell * 0.95) / GATE_H);
           if (k) ctx.lineTo(x, y);
           else ctx.moveTo(x, y);
         }
         ctx.closePath();
       }
     }
-    const pulse = 0.5 + 0.5 * Math.sin(time * 3 - i);
-    ctx.globalAlpha = 0.05 + 0.08 * pulse;
-    ctx.fillStyle = rim;
-    ctx.fill();
-    ctx.globalAlpha = 0.28 + 0.3 * pulse;
+    if (lit) {
+      ctx.globalAlpha = 0.24;
+      ctx.fillStyle = rim;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 0.5;
     ctx.strokeStyle = rim;
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = 1.8;
     ctx.stroke();
   }
-  ctx.globalAlpha = 1;
+  ctx.restore();
 
-  const outline = (rx: number, k = 1) => {
-    ctx.beginPath();
-    GATE_HEX.forEach(([u, v], i) => {
-      const pt = at(rx, 0.5 + (u - 0.5) * k, 0.5 + (v - 0.5) * k);
-      if (i) ctx.lineTo(...pt);
-      else ctx.moveTo(...pt);
-    });
-    ctx.closePath();
-  };
-  ctx.globalAlpha = 0.6;
-  outline(far);
-  neonStroke(ctx, rim, 2.4);
-  for (const [u, v] of GATE_HEX) {
-    ctx.beginPath();
-    ctx.moveTo(...at(near, u, v));
-    ctx.lineTo(...at(far, u, v));
-    neonStroke(ctx, rim, 1.8);
-  }
-  ctx.globalAlpha = 1;
-
-  ctx.globalAlpha = 0.75;
-  outline(near, 0.9);
-  neonStroke(ctx, hot, 1.4);
-  ctx.globalAlpha = 1;
-  outline(near);
-  neonStroke(ctx, rim, 5);
+  drawGateFrame(ctx, at, rim, hot);
   ctx.fillStyle = '#ffffff';
-  for (let n = 0; n < 12; n++) {
-    const s = (n / 2 + time * 0.8) % 6;
+  for (let n = 0; n < 9; n++) {
+    const s = ((n * 2) / 3 + time * 0.8) % 6;
     const i = Math.floor(s);
     const [u0, v0] = GATE_HEX[i];
     const [u1, v1] = GATE_HEX[(i + 1) % 6];
-    const [x, y] = at(near, u0 + (u1 - u0) * (s - i), v0 + (v1 - v0) * (s - i));
+    const [x, y] = at(u0 + (u1 - u0) * (s - i), v0 + (v1 - v0) * (s - i));
     ctx.beginPath();
-    ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+    ctx.arc(x, y, 3.4, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
 }
 
-export function drawRoadPortalFront(ctx: CanvasRenderingContext2D, p: Portal, camX: number, viewW: number): void {
+// Thin outer line, lit band, thick inner line
+function drawGateFrame(ctx: CanvasRenderingContext2D, at: (u: number, v: number) => Pt, rim: string, hot: string): void {
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  traceHex(ctx, at);
+  traceHex(ctx, at, INNER, true);
+  ctx.fillStyle = '#0b0e1a';
+  ctx.fill();
+  ctx.globalAlpha = 0.42;
+  ctx.fillStyle = rim;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  traceHex(ctx, at);
+  neonStroke(ctx, rim, 3.4);
+  ctx.beginPath();
+  traceHex(ctx, at, INNER);
+  neonStroke(ctx, rim, 6.5);
+  ctx.strokeStyle = hot;
+  ctx.lineWidth = 3.4;
+  ctx.stroke();
+}
+
+// The near side of the frame passes in front of whoever walks through
+export function drawRoadPortalFront(ctx: CanvasRenderingContext2D, p: Portal, camX: number, onRoad: boolean): void {
   if (p.open <= 0.01) return;
   const e = 1 - Math.pow(1 - p.open, 3);
-  const rim = p.to === 'earth' ? '#ff9b3d' : '#22c8ff';
+  const [hot, rim] = portalColors(p);
+  const at = (u: number, v: number): Pt => gatePoint(p.x, camX, u, v, e, onRoad);
+  const [x] = at(0.76, 0);
   ctx.save();
-  ctx.lineCap = 'round';
-  for (const rx of [p.x - GATE_HALF, p.x + GATE_HALF]) {
-    ctx.beginPath();
-    ctx.moveTo(...gatePoint(rx, camX, viewW, 0.75, 0, e));
-    ctx.lineTo(...gatePoint(rx, camX, viewW, 1, 0.5, e));
-    ctx.lineTo(...gatePoint(rx, camX, viewW, 0.75, 1, e));
-    neonStroke(ctx, rim, 3);
-  }
+  ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(...gatePoint(p.x - GATE_HALF, camX, viewW, 1, 0.5, e));
-  ctx.lineTo(...gatePoint(p.x + GATE_HALF, camX, viewW, 1, 0.5, e));
-  neonStroke(ctx, rim, 2.4);
+  ctx.rect(x, -400, 400, 1400);
+  ctx.clip();
+  drawGateFrame(ctx, at, rim, hot);
   ctx.restore();
 }
 

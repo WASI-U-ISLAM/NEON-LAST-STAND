@@ -20,7 +20,6 @@
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <script id="host-sdk" async src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
   <link rel="stylesheet" href="./src/style.css" />
 </head>
 <body>
@@ -35,7 +34,6 @@
         }
         window.addEventListener('error', function (e) {
           var t = e.target;
-          if (t && t.id === 'host-sdk') return;
           fail(t && t.src ? 'File not loaded: ' + t.src : (e.message || 'Error') + ' (' + (e.filename || '') + ':' + (e.lineno || 0) + ')');
         }, true);
         window.addEventListener('unhandledrejection', function (e) { fail(String((e.reason && e.reason.message) || e.reason)); });

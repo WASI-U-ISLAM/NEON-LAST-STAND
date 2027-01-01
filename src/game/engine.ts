@@ -1,5 +1,6 @@
 import { soundEngine } from '../audio/soundEngine';
-import { platform, SaveProgress } from '../sdk/platform';
+import { addScore, loadSave, SaveData, writeSave } from './save';
+import { drawSpecial, SPECIAL_LABEL, SPECIAL_TIME } from './specials';
 import { InputManager } from './input';
 import { PovFight } from './pov';
 import {
@@ -34,6 +35,7 @@ import {
   screenToRoad,
 } from './road';
 import {
+  drawClosing,
   drawEnemy,
   drawImpact,
   drawParked,
@@ -75,10 +77,15 @@ import {
 } from './types';
 
 const H = 540;
-const CO_OP = false; // two players on one keyboard: hidden for now
 const Y_MIN = 278; // fighters use the full width of the road
 const Y_MAX = 514;
 const MAX_AMMO = 6;
+const MAX_DISCS = 2;
+const FOE_DAMAGE = 1.5;
+const CHAIN_TIME = 3.5; // seconds to keep a kill chain going
+const CLOSING = 0.8;
+const THUMB_LIFT = 90; // touch: the scene sits above the thumbs
+const RUN_STATS = ['maxHp', 'lives', 'score', 'bits', 'xp', 'nextXp', 'level', 'strBonus', 'defBonus', 'spdBonus', 'gp'] as const;
 const MEGA_JUMP_COST = 20;
 const EVADE_SKILL: Partial<Record<EnemyKind, number>> = {
   byte_punk: 0.3,
@@ -111,9 +118,9 @@ interface Flight {
   challenge: RoadChallenge;
   taken: Set<number>; // fuel cells collected
 }
-const ON_SCREEN = [3, 4, 5];
-const ATTACKERS = [1, 2, 2];
-const ZOOM = 1.55;
+const ON_SCREEN = [4, 5, 6];
+const ATTACKERS = [2, 2, 3];
+const ZOOM = 1.3;
 
 interface Swing {
   challenge: RoadChallenge;
@@ -192,10 +199,9 @@ export class LastStandGame {
   private prevRoadX: [number, number] = [0, 0];
   private lastSafeRoadX: [number, number] = [0, 0];
   private swings: [Swing | null, Swing | null] = [null, null];
-  private remount: [boolean, boolean] = [false, false];
+  private closing: { p: Player; x: number; y: number; t: number }[] = [];
   private raceFinishTimer = 0;
   private shopLockTimer = 0;
-  private stageLoading = false;
   private roadKeyGuardIndex = -1;
   private doorGuardActive = false;
   private doorOpening = false;
@@ -247,9 +253,18 @@ export class LastStandGame {
   private bannerIsHint = false;
 
   private crtEnabled = true;
-  private saved: SaveProgress = { highScore: 0, bestStage: 1, totalDefeated: 0 };
+  private saved: SaveData = loadSave();
+  private runId = 0;
+  private oldBest = 0;
+  private beaten = false;
+  private menuFrom: GameScreen = 'playing';
+  private chain = { n: 0, t: 0 };
+  private waveHurt = false;
+  private stageHurt = false;
+  private stageTime = 0;
+  private saveTimer = 0;
+  private bonuses: [string, number][] = [];
   private sessionDefeated = 0;
-  private adBusy = false;
 
   private clickZones: ClickRect[] = [];
   private mouseLightQueued = false;
@@ -285,10 +300,17 @@ export class LastStandGame {
     this.input = new InputManager();
     this.controls = new Controls(this.input);
     this.controls.onPause = () => this.pauseGame();
+    this.playerNames[0] = this.saved.name;
+    this.charIndices[0] = this.saved.fighter;
+    this.customizeOptions = this.saved.options.map((v, i) => v % (GARAGE.find((row) => row.opt === i)?.names.length ?? 1));
+    this.difficulty = this.difficultyOption = this.saved.run?.difficulty ?? 1;
     quality.onChange = () => this.updateViewportSize();
     document.addEventListener('visibilitychange', () => {
       soundEngine.setHidden(document.hidden);
-      if (document.hidden) this.pauseGame();
+      if (document.hidden) {
+        if (['playing', 'encounter', 'cutscene', 'stage_intro'].includes(this.screen)) this.persistSave();
+        this.pauseGame();
+      }
     });
     this.input.onAnyInteraction = () => {
       soundEngine.unlock();
@@ -299,7 +321,6 @@ export class LastStandGame {
 
     this.setupPointerEvents();
     this.trackMouse();
-    this.initSdkAndLoad();
   }
 
   private updateViewportSize(): void {
@@ -326,12 +347,6 @@ export class LastStandGame {
     this.canvas.height = h;
     this.ctx.imageSmoothingEnabled = true;
     this.ctx.imageSmoothingQuality = 'low';
-  }
-
-  private async initSdkAndLoad(): Promise<void> {
-    this.saved = await platform.loadProgress();
-    await platform.init();
-    if (platform.isAvailable()) this.saved = await platform.loadProgress();
   }
 
   private setupPointerEvents(): void {
@@ -453,6 +468,10 @@ export class LastStandGame {
       tilt: 0,
       weapon: 0,
       ammo: MAX_AMMO,
+      reloading: false,
+      discs: MAX_DISCS,
+      specialTimer: 0,
+      specialHits: new Set<number>(),
       aimId: 0,
       boost: 40,
       boosting: false,
@@ -477,9 +496,42 @@ export class LastStandGame {
     };
   }
 
-  private startCampaign(): void {
-    this.stageIndex = 0;
+  private openCampaign(id: number): void {
+    this.runId = id;
     this.sessionDefeated = 0;
+    this.oldBest = this.saved.highScore;
+    this.beaten = false;
+    navigator.storage?.persist?.().catch(() => {});
+  }
+
+  private continueRun(): void {
+    const run = this.saved.run;
+    if (!run) return;
+    this.openCampaign(run.id);
+    this.difficulty = this.difficultyOption = run.difficulty;
+    const p = this.createPlayer(0, FIGHTERS[this.charIndices[0]]);
+    for (const k of RUN_STATS) if (Number.isFinite(run.stats[k])) p[k] = run.stats[k];
+    p.lives = Math.max(1, Math.min(3, p.lives));
+    this.players = [p];
+    this.beginStage(run.stage);
+  }
+
+  private saveRun(stage: number): void {
+    const p = this.players[0];
+    this.saved.run = {
+      id: this.runId,
+      stage,
+      difficulty: this.difficulty,
+      stats: Object.fromEntries(RUN_STATS.map((k) => [k, p[k]])),
+    };
+    writeSave(this.saved);
+  }
+
+  private startCampaign(): void {
+    this.openCampaign(Date.now());
+    this.saved.name = this.playerNames[0].trim();
+    this.saved.fighter = this.charIndices[0];
+    this.saved.options = [...this.customizeOptions];
     this.players = [this.createPlayer(0, FIGHTERS[this.charIndices[0]])];
     if (this.twoPlayer) {
       this.players.push(this.createPlayer(1, FIGHTERS[this.charIndices[1]]));
@@ -508,7 +560,12 @@ export class LastStandGame {
     this.reserve = [];
     this.impacts = [];
     this.holdTimer = 0;
-    this.remount = [false, false];
+    this.closing = [];
+    this.chain = { n: 0, t: 0 };
+    this.waveHurt = false;
+    this.stageHurt = false;
+    this.stageTime = 0;
+    this.bonuses = [];
     this.roadKeyGuardIndex = -1;
     this.doorGuardActive = false;
     this.doorOpening = false;
@@ -518,7 +575,7 @@ export class LastStandGame {
     this.pov = null;
     this.povPrompt = null;
     this.ambushIndex = 0;
-    this.camY = 0;
+    this.camY = -this.lift;
     this.challengeHintTimer = 0;
     this.waveIndex = 0;
     this.waveSpawned = false;
@@ -545,6 +602,9 @@ export class LastStandGame {
       p.dodgeTimer = 0;
       p.dodgeRollTimer = 0;
       p.ammo = MAX_AMMO;
+      p.reloading = false;
+      p.discs = MAX_DISCS;
+      p.specialTimer = 0;
       p.aimId = 0;
       p.boost = 40;
       p.boosting = false;
@@ -574,11 +634,11 @@ export class LastStandGame {
       p.invulnTimer = 1.0;
     });
 
+    this.saveRun(idx);
     this.screen = 'stage_intro';
     this.stageIntroTimer = 1.9;
     this.warmUp = true;
     soundEngine.playMusic(this.currentStage().music);
-    platform.gameplayStop();
   }
 
   private hint(keyboard: string, touch: string): string {
@@ -594,11 +654,38 @@ export class LastStandGame {
     this.input.setTextEntryEnabled(true);
   }
 
+  // Thumbs hold the lower part of a touch screen, so the scene moves up there
+  private get lift(): number {
+    return this.controls.touch && this.currentStage().mode !== 'plane' ? THUMB_LIFT : 0;
+  }
+
+  private get leadAt(): number {
+    return this.viewW * (this.controls.touch ? 0.41 : 0.32);
+  }
+
+  private openSettings(): void {
+    if (this.screen === 'paused') this.closeSettings();
+    else if (this.screen === 'playing') this.pauseGame();
+    else {
+      this.input.setTextEntryEnabled(false);
+      this.nameEditing = false;
+      this.pauseIndex = 0;
+      this.menuFrom = this.screen;
+      this.screen = 'paused';
+      soundEngine.playSfx('menuMove');
+    }
+  }
+
+  private closeSettings(): void {
+    this.screen = this.menuFrom;
+    soundEngine.playSfx('menuMove');
+  }
+
   private pauseGame(): void {
     if (this.screen !== 'playing') return;
     this.pauseIndex = 0;
+    this.menuFrom = 'playing';
     this.screen = 'paused';
-    platform.gameplayStop();
     soundEngine.playSfx('menuMove');
   }
 
@@ -610,6 +697,8 @@ export class LastStandGame {
       show: playing,
       back: ['difficulty', 'char_select', 'customize', 'story'].includes(this.screen) && !this.nameEditing,
       mode: this.pov ? (this.currentStage().mode === 'plane' ? 'povjet' : 'pov') : this.currentStage().mode === 'plane' ? 'plane' : p?.riding ? 'ride' : 'foot',
+      special: p ? SPECIAL_LABEL[p.profile.id] : 'SPECIAL',
+      charged: !!p && p.gp >= p.maxGp,
       act: playing && !!p && !this.pov && (p.state === 'swing' || (this.racing && !p.riding) || !!this.reachableAnchor(p) || !!this.reachableSkyway(p)),
     });
   }
@@ -628,8 +717,6 @@ export class LastStandGame {
     if (this.input.wasPressed('KeyF') && !this.nameEditing && !this.twoPlayer) {
       this.toggleFullscreen();
     }
-
-    if (this.adBusy) return;
 
     switch (this.screen) {
       case 'title':
@@ -662,7 +749,6 @@ export class LastStandGame {
         this.stageIntroTimer -= dt;
         if (this.stageIntroTimer <= 0 || this.input.menuConfirmPressed()) {
           this.screen = 'playing';
-          platform.gameplayStart();
         }
         break;
       case 'playing':
@@ -688,21 +774,38 @@ export class LastStandGame {
     }
   }
 
+  private titleOptions(): { label: string; run: () => void }[] {
+    const fresh = () => {
+      if (this.controls.touch && document.fullscreenEnabled && !document.fullscreenElement) this.toggleFullscreen();
+      this.charReady = [false, false];
+      this.screen = 'difficulty';
+      soundEngine.playMusic('title');
+    };
+    const run = this.saved.run;
+    if (!run) return [{ label: 'PLAY', run: fresh }];
+    return [
+      {
+        label: `CONTINUE // SECTOR 0${run.stage + 1}`,
+        run: () => {
+          if (this.controls.touch && document.fullscreenEnabled && !document.fullscreenElement) this.toggleFullscreen();
+          this.continueRun();
+        },
+      },
+      { label: 'NEW GAME', run: fresh },
+    ];
+  }
+
   private updateTitle(): void {
-    if (CO_OP && (this.input.wasPressed('ArrowUp') || this.input.wasPressed('KeyW'))) {
-      this.titleOption = 0;
-      soundEngine.playSfx('menuMove');
-    }
-    if (CO_OP && (this.input.wasPressed('ArrowDown') || this.input.wasPressed('KeyS'))) {
-      this.titleOption = 1;
+    const options = this.titleOptions();
+    this.titleOption = Math.min(this.titleOption, options.length - 1);
+    const step = Number(this.input.wasPressed('ArrowDown') || this.input.wasPressed('KeyS')) - Number(this.input.wasPressed('ArrowUp') || this.input.wasPressed('KeyW'));
+    if (step && options.length > 1) {
+      this.titleOption = (this.titleOption + step + options.length) % options.length;
       soundEngine.playSfx('menuMove');
     }
     if (this.input.anyConfirmPressed()) {
-      this.twoPlayer = this.titleOption === 1 && !this.controls.touch;
-      this.charReady = [false, false];
-      this.screen = 'difficulty';
       soundEngine.playSfx('menuConfirm');
-      soundEngine.playMusic('title');
+      options[this.titleOption].run();
     }
   }
 
@@ -833,44 +936,48 @@ export class LastStandGame {
     soundEngine.playSfx('menuMove');
   }
 
+  private pauseOptions(): { label: string; run: () => void }[] {
+    const inGame = !['title', 'difficulty', 'char_select', 'customize', 'story', 'shop'].includes(this.menuFrom);
+    const list = [
+      { label: inGame ? 'RESUME MISSION' : 'BACK', run: () => this.closeSettings() },
+      { label: soundEngine.isUserMuted() ? 'AUDIO: MUTED' : 'AUDIO: ON', run: () => void soundEngine.toggleUserMute() },
+      { label: `GAME SPEED: ${quality.speed}`, run: () => void quality.cycleSpeed() },
+      { label: `GRAPHICS: ${quality.graphics}`, run: () => void quality.cycleGraphics() },
+      { label: this.controls.touch ? 'CONTROLS: MOVE THE BUTTONS' : 'CONTROLS: CHANGE THE KEYS', run: () => this.controls.openEditor() },
+    ];
+    if (document.fullscreenEnabled || (this.controls.touch && !this.isStandalone() && window.self === window.top))
+      list.push({ label: document.fullscreenElement ? 'EXIT FULL SCREEN' : 'FULL SCREEN', run: () => this.toggleFullscreen() });
+    if (inGame)
+      list.push({
+        label: 'QUIT TO TITLE',
+        run: () => {
+          this.persistSave();
+          this.screen = 'title';
+          soundEngine.playMusic('title');
+        },
+      });
+    return list;
+  }
+
   private updatePaused(): void {
     if (this.input.wasPressed('Escape') || this.input.wasPressed('KeyP')) {
-      this.screen = 'playing';
-      platform.gameplayStart();
-      soundEngine.playSfx('menuMove');
+      this.closeSettings();
       return;
     }
-    if (this.input.wasPressed('ArrowUp') || this.input.wasPressed('KeyW')) {
-      this.pauseIndex = (this.pauseIndex + 5) % 6;
-      soundEngine.playSfx('menuMove');
-    }
-    if (this.input.wasPressed('ArrowDown') || this.input.wasPressed('KeyS')) {
-      this.pauseIndex = (this.pauseIndex + 1) % 6;
+    const options = this.pauseOptions();
+    const step = Number(this.input.wasPressed('ArrowDown') || this.input.wasPressed('KeyS')) - Number(this.input.wasPressed('ArrowUp') || this.input.wasPressed('KeyW'));
+    if (step) {
+      this.pauseIndex = (this.pauseIndex + step + options.length) % options.length;
       soundEngine.playSfx('menuMove');
     }
     if (this.input.anyConfirmPressed()) {
       soundEngine.playSfx('menuConfirm');
-      this.activatePauseOption(this.pauseIndex);
-    }
-  }
-
-  private activatePauseOption(index: number): void {
-    this.pauseIndex = index;
-    if (index === 0) {
-      this.screen = 'playing';
-      platform.gameplayStart();
-    } else if (index === 1) soundEngine.toggleUserMute();
-    else if (index === 2) quality.cycleSpeed();
-    else if (index === 3) quality.cycleGraphics();
-    else if (index === 4) this.controls.openEditor();
-    else {
-      this.screen = 'title';
-      soundEngine.playMusic('title');
+      options[Math.min(this.pauseIndex, options.length - 1)].run();
     }
   }
 
   private updateShop(): void {
-    const totalOptions = SHOP_ITEMS.length + 2; // items + rewarded ad + next stage
+    const totalOptions = SHOP_ITEMS.length + 1; // items + next stage
     if (this.input.wasPressed('ArrowUp') || this.input.wasPressed('KeyW')) {
       this.shopIndex = (this.shopIndex + totalOptions - 1) % totalOptions;
       soundEngine.playSfx('menuMove');
@@ -885,7 +992,7 @@ export class LastStandGame {
   }
 
   private activateShopOption(index: number): void {
-    if (this.screen !== 'shop' || this.adBusy || this.stageLoading || this.shopLockTimer > 0) return;
+    if (this.screen !== 'shop' || this.shopLockTimer > 0) return;
     const p1 = this.players[0];
     if (index < SHOP_ITEMS.length) {
       const item = SHOP_ITEMS[index];
@@ -906,28 +1013,13 @@ export class LastStandGame {
             p.lives = Math.min(3, p.lives + 1);
           }
         }
+        this.saveRun(this.stageIndex + 1);
       } else {
         soundEngine.playSfx('hurt');
       }
-    } else if (index === SHOP_ITEMS.length) {
-      this.adBusy = true;
-      platform.requestAd('rewarded').then((ok) => {
-        this.adBusy = false;
-        if (ok) {
-          p1.bits += 50;
-          soundEngine.playSfx('coin');
-        }
-      });
     } else {
       soundEngine.playSfx('menuConfirm');
-      const nextStage = this.stageIndex + 1;
-      this.adBusy = true;
-      this.stageLoading = true;
-      platform.requestAd('midgame').then(() => {
-        this.adBusy = false;
-        this.stageLoading = false;
-        this.beginStage(nextStage);
-      });
+      this.beginStage(this.stageIndex + 1);
     }
   }
 
@@ -975,6 +1067,7 @@ export class LastStandGame {
     this.bossBannerTimer = Math.max(0, this.bossBannerTimer - dt);
     if (this.goArrowTimer > 0) this.goArrowTimer -= dt;
     if (this.challengeHintTimer > 0) this.challengeHintTimer -= dt;
+    this.trackScore(dt);
 
     if (this.hitStop > 0) {
       this.hitStop -= dt;
@@ -1063,24 +1156,32 @@ export class LastStandGame {
       }
     }
 
-    let targetCamX = Math.max(0, leadX - this.viewW * 0.32);
+    let targetCamX = Math.max(0, leadX - this.leadAt);
+    let lastCam = stage.length - this.viewW;
+    let arena = this.camX;
     if (activeWave && this.waveSpawned && !this.waveCleared) {
       const lockCam = Math.max(
         0,
         Math.min(stage.length - this.viewW, activeWave.lockX - this.viewW * 0.5)
       );
-      targetCamX = lockCam;
+      arena = targetCamX = lockCam;
+      if (this.controls.touch) {
+        // Keep the fight clear of the buttons at both ends of the arena
+        arena = lockCam;
+        targetCamX += Math.max(-0.12 * this.viewW, Math.min(0.26 * this.viewW, leadX - lockCam - this.viewW * 0.44));
+        lastCam += 0.26 * this.viewW;
+      }
     }
-    targetCamX = Math.max(0, Math.min(stage.length - this.viewW, targetCamX));
+    targetCamX = Math.max(0, Math.min(lastCam, targetCamX));
     this.camX += (targetCamX - this.camX) * Math.min(1, dt * 6);
     const lead = this.players.find((p) => p.hp > 0) ?? this.players[0];
-    const wantY = Math.max(0, lead.z - (lead.y - 215));
+    const wantY = Math.max(-this.lift, lead.z - (lead.y - 215));
     this.camY += (wantY - this.camY) * Math.min(1, dt * 9);
 
-    const minWalkX = this.waveSpawned && !this.waveCleared ? this.camX + 34 : 34;
+    const minWalkX = this.waveSpawned && !this.waveCleared ? arena + 34 : 34;
     const maxWalkX =
       this.waveSpawned && !this.waveCleared
-        ? this.camX + this.viewW - 34
+        ? arena + this.viewW - 34
         : stage.length - 34;
 
     for (const p of this.players) {
@@ -1102,7 +1203,10 @@ export class LastStandGame {
       else if (stage.mode !== 'plane') this.trackLeap(p, dt);
       this.trackAir(p, dt);
       this.updateTurret(p, dt);
+      this.updateSpecial(p, dt);
     }
+    for (const v of this.closing) v.t += dt / CLOSING;
+    this.closing = this.closing.filter((v) => v.t < 1);
 
     if (stage.mode === 'plane') for (const p of this.players) this.meetSkyBlocks(p, dt);
 
@@ -1146,6 +1250,8 @@ export class LastStandGame {
 
     if (this.waveSpawned && !this.waveCleared && this.enemies.length === 0 && this.reserve.length === 0) {
       this.waveCleared = true;
+      const hero = this.players.find((p) => p.hp > 0);
+      if (hero && !this.waveHurt) this.award(hero, 800, 'PERFECT WAVE');
       if (this.waveIndex < stage.waves.length - 1) {
         this.waveIndex++;
         this.waveSpawned = false;
@@ -1162,8 +1268,95 @@ export class LastStandGame {
       this.persistSave();
       this.gameOverIndex = 0;
       this.screen = 'gameover';
-      platform.gameplayStop();
       soundEngine.playMusic('none');
+    }
+  }
+
+  private award(p: Player, points: number, label: string, color = '#ffe600'): void {
+    p.score += points;
+    this.addFloater(p.x, p.y, p.z + 118, `${label} +${points}`, color, 1.15);
+  }
+
+  private trackScore(dt: number): void {
+    this.stageTime += dt;
+    this.chain.t -= dt;
+    if (this.chain.t <= 0) this.chain.n = 0;
+    const total = this.players.reduce((sum, p) => sum + p.score, 0);
+    if (!this.beaten && this.oldBest > 0 && total > this.oldBest) {
+      this.beaten = true;
+      this.addFloater(this.players[0].x, this.players[0].y, 150, 'NEW HIGH SCORE!', '#6eff3d', 1.6);
+      soundEngine.playSfx('levelUp');
+    }
+    this.saveTimer -= dt;
+    if (this.saveTimer <= 0) {
+      this.saveTimer = 10;
+      this.persistSave();
+    }
+  }
+
+  // Quick kills in a row are worth more, and so are stylish ones
+  private scoreKill(p: Player, base: number, airborne: boolean): void {
+    this.chain.n++;
+    this.chain.t = CHAIN_TIME;
+    const { n } = this.chain;
+    const special = p.specialTimer > 0;
+    const points = Math.round(base * Math.min(3, 1 + (n - 1) * 0.25)) + (airborne ? 120 : 0) + (special ? 150 : 0);
+    const label = n >= 5 ? 'RAMPAGE' : n === 4 ? 'QUAD KILL' : n === 3 ? 'TRIPLE KILL' : n === 2 ? 'DOUBLE KILL' : special ? 'SPECIAL KILL' : airborne ? 'AIR KILL' : '';
+    if (label && !this.pov) this.award(p, points, label);
+    else p.score += points;
+  }
+
+  private startSpecial(p: Player): boolean {
+    if (p.specialTimer > 0) return false;
+    if (p.gp < p.maxGp) {
+      this.addFloater(p.x, p.y, p.z + 84, `RECHARGING ${Math.floor((p.gp / p.maxGp) * 100)}%`, '#ff9500', 0.85);
+      return false;
+    }
+    p.gp = 0;
+    p.specialTimer = SPECIAL_TIME;
+    p.specialHits.clear();
+    p.invulnTimer = Math.max(p.invulnTimer, SPECIAL_TIME + 0.15);
+    soundEngine.playSfx('special');
+    this.spawnBurst(p.x, p.y, p.z + 30, p.gridColor, 26);
+    this.addFloater(p.x, p.y, p.z + 104, `${p.profile.specialName}!`, p.gridColor, 1.2);
+    return true;
+  }
+
+  private updateSpecial(p: Player, dt: number): void {
+    if (p.specialTimer <= 0) return;
+    if (p.state === 'ko' || p.state === 'fall') {
+      p.specialTimer = 0;
+      return;
+    }
+    const before = 1 - p.specialTimer / SPECIAL_TIME;
+    p.specialTimer = Math.max(0, p.specialTimer - dt);
+    const t = 1 - p.specialTimer / SPECIAL_TIME;
+    const { id } = p.profile;
+    const starts = id === 'nova' ? 0.46 : 0.34;
+    if (before < starts && t >= starts) {
+      this.shakeTimer = 0.3;
+      this.shakeStrength = id === 'nova' ? 11 : 7;
+      soundEngine.playSfx('heavyHit');
+    }
+    if (t < starts || t > 0.95) return;
+    const foot = this.modeOf(p) === 'foot';
+    const reach = foot ? 1 : 1.6;
+    for (const e of this.enemies) {
+      if (e.hp <= 0 || e.state === 'dead' || e.state === 'falling' || p.specialHits.has(e.id)) continue;
+      const dx = e.x - p.x;
+      const ahead = dx * p.facing;
+      const dy = Math.abs(e.y - p.y);
+      const hit =
+        id === 'pixx'
+          ? ahead > -40 * reach && ahead < 230 * reach && dy < 92 * reach
+          : id === 'nova'
+          ? Math.hypot(dx - p.facing * 40, dy * 1.5) < 210 * reach
+          : Math.abs(dx) < Math.min(320, 330 * ((t - 0.28) / 0.62)) * reach && dy < 74 * reach;
+      if (!hit) continue;
+      p.specialHits.add(e.id);
+      const share = e.maxHp * (e.isBoss ? 0.45 : 0.52);
+      const scale = [1.25, 1, 0.82][this.difficulty];
+      this.damageEnemy(e, share / scale, (dx >= 0 ? 1 : -1) * 320, p, true, true);
     }
   }
 
@@ -1256,10 +1449,11 @@ export class LastStandGame {
     if (!this.povPrompt) return;
     this.pov = new PovFight(this.currentStage(), this.povPrompt.kills, this.realm, this.difficulty);
     this.pov.hint = this.currentStage().mode === 'plane'
-      ? this.hint('CROSSHAIR ON THE ENEMY, THEN [K] | [W] [S] FLY UP / DOWN | [CTRL] DODGE', 'AIM WITH THE STICK, HOLD ATK | STICK UP / DOWN TO FLY OVER OR UNDER')
+      ? this.hint('CROSSHAIR ON THE ENEMY, THEN [K] | [CTRL] DODGE | [U] SPECIAL', 'AIM WITH THE STICK, HOLD ATK | DODGE SHOTS')
       : this.hint('CROSSHAIR ON THE ENEMY, THEN [K] | [CTRL] DODGE | [SPACE] JUMP BARRIERS', 'AIM WITH THE STICK, HOLD ATK | DODGE SHOTS | JUMP BARRIERS');
     this.povShift = { t: 0, dir: 1 };
     this.povWave = this.povPrompt.wave;
+    for (const p of this.players) p.specialTimer = 0;
     this.povPrompt = null;
     this.enemies = [];
     this.projectiles = [];
@@ -1271,6 +1465,7 @@ export class LastStandGame {
     for (const p of this.players) {
       p.invulnTimer = Math.max(0, p.invulnTimer - dt);
       p.flashTimer = Math.max(0, p.flashTimer - dt);
+      p.gp = Math.min(p.maxGp, p.gp + dt * 2.2);
       p.stateTimer -= dt;
       if (p.stateTimer > 0) continue;
       if (p.state === 'hurt') p.state = 'idle';
@@ -1283,6 +1478,10 @@ export class LastStandGame {
     const pilot = this.players.find((p) => p.lives > 0 || p.hp > 0) ?? this.players[0];
     const inp = this.input.getPlayerInput(pilot.slot, this.twoPlayer);
     const alive = pilot.state !== 'ko';
+    if (alive && (inp.specialPressed || this.mouseSpecialQueued)) this.startSpecial(pilot);
+    const charge = 1 - pilot.specialTimer / SPECIAL_TIME;
+    pilot.specialTimer = Math.max(0, pilot.specialTimer - dt);
+    const blast = charge < 0.45 && 1 - pilot.specialTimer / SPECIAL_TIME >= 0.45;
     fight.update(
       dt,
       {
@@ -1296,19 +1495,26 @@ export class LastStandGame {
             this.input.wasPressed('ControlLeft') ||
             this.input.wasPressed('ControlRight')),
         jump: alive && inp.jumpPressed,
+        blast,
       },
       {
         hurt: (damage) => this.damagePlayer(pilot, damage, 0),
         kill: () => {
-          pilot.score += 350;
+          this.scoreKill(pilot, 350, false);
+          pilot.gp = Math.min(pilot.maxGp, pilot.gp + 4);
           pilot.boost = Math.min(100, pilot.boost + 8);
           this.sessionDefeated++;
           this.grantXp(pilot, 24);
           p1AddBits(this.players[0], 6);
         },
+        dodged: () => (pilot.score += 60),
         sfx: (id) => soundEngine.playSfx(id),
       }
     );
+    pilot.ammo = fight.ammoShare * MAX_AMMO;
+    pilot.reloading = fight.reloading;
+    pilot.discs = fight.discs;
+    this.updateFloaters(dt);
     this.mouseLightQueued = false;
     this.mouseHeavyQueued = false;
     this.mouseSpecialQueued = false;
@@ -1318,7 +1524,6 @@ export class LastStandGame {
       this.persistSave();
       this.gameOverIndex = 0;
       this.screen = 'gameover';
-      platform.gameplayStop();
       soundEngine.playMusic('none');
       return;
     }
@@ -1336,6 +1541,10 @@ export class LastStandGame {
     if (shift.t < (shift.dir > 0 ? POV_ENTER : POV_LEAVE)) return;
     this.povShift = null;
     if (shift.dir > 0) return;
+    for (const p of this.players) {
+      p.reloading = false;
+      p.specialTimer = 0;
+    }
 
     const pilot = this.players.find((p) => p.lives > 0 || p.hp > 0) ?? this.players[0];
     this.pov = null;
@@ -1361,7 +1570,7 @@ export class LastStandGame {
       if (p.hp > 0) p.facing = 1;
     }
     const length = this.currentStage().length;
-    this.camX = Math.max(0, Math.min(length - this.viewW, this.players[0].x - this.viewW * 0.32));
+    this.camX = Math.max(0, Math.min(length - this.viewW, this.players[0].x - this.leadAt));
     for (const p of this.players) this.prevRoadX[p.slot] = this.lastSafeRoadX[p.slot] = this.toRoad(p.x, p.y);
   }
 
@@ -1381,7 +1590,7 @@ export class LastStandGame {
     if (!player || player.state === 'swing' || player.state === 'jetpack') return;
     if (this.patrols.length && this.toRoad(player.x, player.y) > this.patrols[0]) {
       this.patrols.shift();
-      this.patrolLeft = [2, 3, 4][this.difficulty] + (this.twoPlayer ? 1 : 0);
+      this.patrolLeft = [4, 5, 7][this.difficulty] + (this.twoPlayer ? 1 : 0);
       this.raceEnemyTimer = 0;
       this.bossBannerText = 'PATROL AHEAD';
       this.bossBannerTimer = 1.6;
@@ -1390,6 +1599,7 @@ export class LastStandGame {
     }
     this.raceEnemyTimer -= dt;
     if (this.patrolLeft <= 0 || this.raceEnemyTimer > 0) return;
+    if (this.enemies.filter((e) => e.hp > 0).length >= [3, 4, 5][this.difficulty]) return;
     const kind: EnemyKind = this.raceEnemyCount % 2 === 0 ? 'cyber_ninja' : 'roller_bot';
     const ahead = this.patrolLeft % 3 !== 0;
     const x = player.x + (ahead ? 470 : -380);
@@ -1402,7 +1612,7 @@ export class LastStandGame {
     this.enemies.push(enemy);
     this.raceEnemyCount++;
     this.patrolLeft--;
-    this.raceEnemyTimer = 0.9;
+    this.raceEnemyTimer = 0.75;
   }
 
   private modeOf(p: Player): StageMode {
@@ -1440,6 +1650,14 @@ export class LastStandGame {
     return Math.hypot(a.x - this.toRoad(p.x, p.y), a.z - p.z) <= ROPE_REACH;
   }
 
+  private closeVehicle(p: Player): void {
+    if (p.riding) {
+      this.closing.push({ p, x: p.x, y: p.y - p.z, t: 0 });
+      soundEngine.playSfx('powerup');
+    }
+    p.riding = false;
+  }
+
   private startSwing(p: Player, challenge: RoadChallenge, anchor: number): void {
     const a = chasmAnchors(challenge, this.worldTime)[anchor];
     const dx = this.toRoad(p.x, p.y) - a.x;
@@ -1452,8 +1670,7 @@ export class LastStandGame {
       fromLength: Math.hypot(dx, dz),
       queued: false,
     };
-    if (p.riding) this.remount[p.slot] = true;
-    p.riding = false;
+    this.closeVehicle(p);
     p.boosting = false;
     p.sprinting = false;
     p.state = 'swing';
@@ -1463,6 +1680,7 @@ export class LastStandGame {
     p.dodgeRollTimer = 0;
     soundEngine.playSfx('discThrow');
     this.spawnBurst(p.x, p.y, p.z + 60, p.gridColor, 12);
+    if (anchor > 0) this.award(p, 100 * anchor, `ROPE CHAIN x${anchor + 1}`, p.gridColor);
   }
 
   private reachableSkyway(p: Player): RoadChallenge | null {
@@ -1483,8 +1701,7 @@ export class LastStandGame {
 
   private startFlight(p: Player, challenge: RoadChallenge): void {
     this.flights[p.slot] = { challenge, taken: new Set() };
-    if (p.riding) this.remount[p.slot] = true;
-    p.riding = false;
+    this.closeVehicle(p);
     p.boosting = false;
     p.sprinting = false;
     p.state = 'jetpack';
@@ -1675,17 +1892,21 @@ export class LastStandGame {
 
   private updateView(dt: number): void {
     const p = this.players.find((q) => q.hp > 0) ?? this.players[0];
-    const far = p.state === 'swing' || p.state === 'jetpack' || p.riding;
-    const want = this.zoomed ? (far ? 1.2 : ZOOM) : 1;
+    const far = p.state === 'swing' || p.state === 'jetpack' || p.riding || this.currentStage().mode === 'plane';
+    const want = this.zoomed ? (far ? 1.18 : ZOOM) : 1;
     const v = this.view;
     v.z += (want - v.z) * Math.min(1, dt * 5);
     if (Math.abs(v.z - want) < 0.002) v.z = want;
-    const plane = this.currentStage().mode === 'plane';
     const halfW = this.viewW / 2 / v.z;
     const halfH = H / 2 / v.z;
-    const ahead = p.facing * 60 * (v.z - 1);
-    v.x = Math.max(halfW, Math.min(this.viewW - halfW, p.x - this.camX + ahead));
-    v.y = Math.max(halfH, Math.min(H - halfH, p.y - p.z + this.camY - (plane ? 0 : 62)));
+    // The closer view stays put and only gives way when the fighter nears its edge
+    const px = p.x - this.camX;
+    const py = p.y - p.z + this.camY;
+    const x = Math.max(px + 190 - halfW, Math.min(px - 190 + halfW, this.viewW * 0.47));
+    const y = Math.max(py + 40 - halfH, Math.min(py - 130 + halfH, 300 + Math.min(0, this.camY) * 0.6));
+    const k = Math.min(1, dt * 4);
+    v.x = Math.max(halfW, Math.min(this.viewW - halfW, v.x + (x - v.x) * k));
+    v.y = Math.max(halfH, Math.min(H - halfH, v.y + (y - v.y) * k));
   }
 
   private unzoom(at: { x: number; y: number }): { x: number; y: number } {
@@ -1761,13 +1982,20 @@ export class LastStandGame {
     for (const e of this.enemies) e.taunt = false;
     this.mouseLightQueued = false;
     this.screen = 'playing';
-    platform.gameplayStart();
     if (!this.cineBoss) soundEngine.playMusic(this.currentStage().music);
   }
 
+  private stageBonus(): void {
+    const p = this.players.find((q) => q.hp > 0) ?? this.players[0];
+    const quick = Math.max(0, Math.round((420 - this.stageTime) * 10));
+    this.bonuses = [['TIME', quick], ['LIVES', Math.max(0, p.lives) * 500]];
+    if (!this.stageHurt) this.bonuses.push(['NO DAMAGE', 5000]);
+    for (const [, points] of this.bonuses) p.score += points;
+  }
+
   private startWin(): void {
-    platform.happytime();
-    platform.gameplayStop();
+    this.stageBonus();
+    this.closing = [];
     soundEngine.playMusic('victory');
     this.screen = 'cutscene';
     this.startCine(false);
@@ -1788,6 +2016,7 @@ export class LastStandGame {
       p.invulnTimer = 0;
       p.gunCooldown = 0;
       p.batTimer = 0;
+      p.specialTimer = 0;
       p.dodgeRollTimer = 0;
       p.boosting = false;
       p.rope = null;
@@ -2074,6 +2303,7 @@ export class LastStandGame {
     const wave = stage.waves[this.waveIndex];
     this.waveSpawned = true;
     this.waveCleared = false;
+    this.waveHurt = false;
 
     if (wave.view === 'pov') {
       this.povPrompt = { kills: wave.povKills ?? 8, wave: true };
@@ -2122,6 +2352,14 @@ export class LastStandGame {
       }
     }
 
+    const kinds = wave.spawns.map((sp) => sp.kind).filter((kind) => !kind.startsWith('boss_'));
+    if (!kinds.length) kinds.push(stage.mode === 'plane' ? 'sky_jet' : 'byte_punk');
+    const extra = (wave.isBossWave ? [1, 2, 3] : [2, 4, 6])[this.difficulty];
+    for (let i = 0; i < extra; i++) {
+      const y = stage.mode === 'plane' ? 120 + Math.random() * 280 : Y_MIN + 20 + Math.random() * (Y_MAX - Y_MIN - 40);
+      this.enemies.push(createWaveEnemy(kinds[i % kinds.length], waveCenter + (i % 2 ? 1 : -1) * 320, y));
+    }
+
     const room = ON_SCREEN[this.difficulty] + (wave.isBossWave ? 1 : 0) + (this.twoPlayer ? 1 : 0);
     this.enemies.sort((a, b) => Number(b.isBoss) - Number(a.isBoss));
     this.reserve = this.enemies.splice(room);
@@ -2137,7 +2375,6 @@ export class LastStandGame {
     }
     this.startCine(!!wave.isBossWave);
     this.screen = 'encounter';
-    platform.gameplayStop();
   }
 
   private meetSkyBlocks(p: Player, dt: number): void {
@@ -2216,7 +2453,7 @@ export class LastStandGame {
     const id = this.nextEntityId++;
     const stageMult = 1 + this.stageIndex * 0.28;
     const coopMult = this.twoPlayer ? 1.35 : 1;
-    const difficultyMult = this.difficulty === 0 ? 0.72 : this.difficulty === 2 ? 1.48 : 1;
+    const difficultyMult = [0.83, 1.15, 1.7][this.difficulty];
     const m = stageMult * coopMult * difficultyMult;
     const bossMult = coopMult * [0.8, 1, 1.3][this.difficulty]; // per life layer
 
@@ -2554,8 +2791,8 @@ export class LastStandGame {
       p.y = 392;
       p.z = 0;
       p.vx = p.vy = p.vz = 0;
-      if (!Number.isFinite(this.camX)) this.camX = Math.max(0, this.lastSafeRoadX[p.slot] - this.viewW * 0.32 || 0);
-      p.x = this.camX + this.viewW * 0.32;
+      if (!Number.isFinite(this.camX)) this.camX = Math.max(0, this.lastSafeRoadX[p.slot] - this.leadAt || 0);
+      p.x = this.camX + this.leadAt;
       this.prevRoadX[p.slot] = this.lastSafeRoadX[p.slot] = this.toRoad(p.x, p.y);
     }
     p.animTime += dt;
@@ -2571,7 +2808,7 @@ export class LastStandGame {
       if (p.comboResetTimer <= 0) p.comboHits = 0;
     }
 
-    p.gp = Math.min(p.maxGp, p.gp + dt * 3.5);
+    p.gp = Math.min(p.maxGp, p.gp + dt * 2.2);
 
     if (p.state === 'ko') {
       p.stateTimer -= dt;
@@ -2598,10 +2835,6 @@ export class LastStandGame {
         p.vz = 0;
         p.state = 'idle';
         p.invulnTimer = 0;
-        if (this.remount[p.slot]) {
-          this.remount[p.slot] = false;
-          p.riding = true;
-        }
         this.damagePlayer(p, this.racing && !p.riding ? 14 : 28, -p.facing * 80);
       }
       return;
@@ -2621,7 +2854,6 @@ export class LastStandGame {
       if (p.stateTimer <= 0) {
         p.state = 'idle';
         p.invulnTimer = Math.max(p.invulnTimer, 0.6);
-        if (this.remount[p.slot]) this.startMount(p);
       }
       return;
     }
@@ -2631,7 +2863,6 @@ export class LastStandGame {
       if (p.stateTimer <= 0) {
         p.z = p.groundZ;
         p.riding = true;
-        this.remount[p.slot] = false;
         p.state = 'idle';
         p.invulnTimer = Math.max(p.invulnTimer, 0.8);
         p.boost = Math.max(p.boost, 40);
@@ -2666,7 +2897,10 @@ export class LastStandGame {
       this.input.wasPressed('ControlLeft') ||
       this.input.wasPressed('ControlRight');
 
-    p.ammo = Math.min(MAX_AMMO, p.ammo + dt * 1.3);
+    p.ammo = Math.min(MAX_AMMO, p.ammo + dt * (p.reloading ? 3.4 : 0.9));
+    if (p.ammo >= MAX_AMMO) p.reloading = false;
+    const out = this.projectiles.filter((pr) => pr.kind === 'disc' && pr.ownerSlot === p.slot).length;
+    if (p.discs < MAX_DISCS - out) p.discs = Math.min(MAX_DISCS - out, p.discs + dt * 0.55);
     if (inp.swapPressed) {
       p.weapon = p.weapon === 0 ? 1 : 0;
       soundEngine.playSfx('menuMove');
@@ -2798,7 +3032,7 @@ export class LastStandGame {
       p.x += (p.vx + (p.state === 'dodge' ? p.facing * 160 : 0)) * dt;
       p.vx *= 0.85;
 
-      if (mode !== 'plane' && mode !== 'car' && p.state !== 'heavy') {
+      if (mode !== 'plane' && mode !== 'car' && p.state !== 'heavy' && p.state !== 'special') {
         this.checkPlayerMeleeHits(p);
       }
 
@@ -2836,13 +3070,14 @@ export class LastStandGame {
     }
 
     if ((inp.gunPressed || (heavyPressed && p.weapon === 1)) && p.gunCooldown <= 0) {
-      if (p.ammo >= 1) {
+      if (!p.reloading && p.ammo >= 1) {
         p.ammo -= 1;
         this.spawnPlayerGunShot(p);
         p.gunCooldown = 0.26;
+        if (p.ammo < 1) p.reloading = true;
       } else {
         this.addFloater(p.x, p.y, p.z + 104, 'RECHARGING', '#ff9500', 0.8);
-        p.gunCooldown = 0.2;
+        p.gunCooldown = 0.45;
       }
     }
     if (p.weapon === 1) heavyPressed = false;
@@ -2881,7 +3116,7 @@ export class LastStandGame {
     if (lightPressed) {
       this.faceNearestEnemy(p);
       if (mode === 'plane' || mode === 'car') {
-        this.spawnPlayerPlaneLasers(p, false);
+        this.spawnPlayerPlaneLasers(p);
         p.state = 'attack1';
         p.stateTimer = 0.09;
         p.vx = 0;
@@ -2897,37 +3132,17 @@ export class LastStandGame {
       }
     }
 
-    if (heavyPressed) {
+    if (heavyPressed && p.discs < 1) this.addFloater(p.x, p.y, p.z + 104, 'DISCS RECHARGING', '#ff9500', 0.8);
+    else if (heavyPressed) {
       this.faceNearestEnemy(p);
+      p.discs -= 1;
       this.startPlayerAttack(p, 'heavy');
       this.spawnPlayerDisc(p, mode === 'plane');
     }
 
     if (specialPressed) {
       this.faceNearestEnemy(p);
-      if (p.gp >= 35) {
-        p.gp -= 35;
-        this.startPlayerAttack(p, 'special');
-        p.invulnTimer = Math.max(p.invulnTimer, 0.55);
-        this.shakeTimer = 0.25;
-        this.shakeStrength = 7;
-        soundEngine.playSfx('special');
-        this.spawnBurst(p.x, p.y, 20, p.gridColor, 26);
-        const label =
-          mode === 'plane'
-            ? 'ORBITAL MEGA-LASER!'
-            : mode === 'car'
-            ? 'OVERTAKE SALVO!'
-            : mode === 'cycle'
-            ? 'RIBBON SURGE!'
-            : p.profile.specialName + '!';
-        this.addFloater(p.x, p.y, 75, label, p.gridColor, 1.1);
-        if (mode === 'plane' || mode === 'car') {
-          this.spawnPlayerPlaneLasers(p, true);
-        }
-      } else {
-        this.addFloater(p.x, p.y, 75, 'LOW GP!', '#ff3b3b', 0.85);
-      }
+      if (this.startSpecial(p) && mode === 'foot') this.startPlayerAttack(p, 'special');
     }
   }
 
@@ -2985,29 +3200,28 @@ export class LastStandGame {
       p.vx = p.facing * 35;
       soundEngine.playSfx('discThrow');
     } else if (kind === 'special') {
-      p.stateTimer = 0.42;
+      p.stateTimer = SPECIAL_TIME * 0.9;
       p.vx = 0;
     }
     p.attackLen = p.stateTimer;
   }
 
-  private spawnPlayerPlaneLasers(p: Player, mega: boolean): void {
-    const offsets = mega ? [-26, 0, 26] : [-10, 10];
+  private spawnPlayerPlaneLasers(p: Player): void {
     const muzzle = p.riding ? this.fireTurret(p) : null;
-    for (const oy of offsets) {
+    for (const oy of [-10, 10]) {
       this.projectiles.push({
         id: this.nextEntityId++,
         owner: 'player',
         ownerSlot: p.slot,
-        kind: mega ? 'mega_laser' : 'player_laser',
+        kind: 'player_laser',
         x: muzzle ? muzzle.x : p.x + p.facing * 50,
         y: p.y + oy,
         z: muzzle ? muzzle.z : 0,
-        vx: p.facing * (mega ? 740 : 680),
-        vy: mega ? oy * 3.5 : 0,
-        damage: mega ? p.profile.power + p.strBonus + 24 : Math.round((p.profile.power + p.strBonus) * 0.72),
+        vx: p.facing * 680,
+        vy: 0,
+        damage: Math.round((p.profile.power + p.strBonus) * 0.72),
         color: p.gridColor,
-        radius: mega ? 22 : 10,
+        radius: 10,
         life: 1.5,
         maxLife: 1.5,
         bounces: 0,
@@ -3111,11 +3325,10 @@ export class LastStandGame {
   }
 
   private checkPlayerMeleeHits(p: Player): void {
-    const isSpecial = p.state === 'special';
     const isCycle = this.modeOf(p) === 'cycle';
     const baseReach = p.batTimer > 0 ? 84 : isCycle ? 88 : 58;
-    const reachX = isSpecial ? (isCycle ? 190 : 135) : p.state === 'attack3' ? baseReach + 16 : baseReach;
-    const reachY = isSpecial ? (isCycle ? 60 : 85) : isCycle ? 44 : 36;
+    const reachX = p.state === 'attack3' ? baseReach + 16 : baseReach;
+    const reachY = isCycle ? 44 : 36;
     const batBonus = p.batTimer > 0 ? 10 : 0;
 
     let dmg = p.profile.power + p.strBonus + batBonus;
@@ -3127,9 +3340,6 @@ export class LastStandGame {
     } else if (p.state === 'airkick') {
       dmg += 6;
       knock = 190;
-    } else if (isSpecial) {
-      dmg += 24;
-      knock = 320;
     }
 
     for (const e of this.enemies) {
@@ -3137,16 +3347,16 @@ export class LastStandGame {
       if (e.state === 'dead' || e.state === 'falling' || p.hitIdsThisSwing.has(e.id)) continue;
       const dx = e.x - p.x;
       const dy = Math.abs(e.y - p.y);
-      const inFront = isSpecial && isCycle ? dx <= 20 : isSpecial || dx * p.facing > -14;
+      const inFront = dx * p.facing > -14;
       if (inFront && Math.abs(dx) <= reachX && dy <= reachY && Math.abs(e.z - p.z) < 60) {
         p.hitIdsThisSwing.add(e.id);
         const dir = dx >= 0 ? 1 : -1;
         this.damageEnemy(
           e,
-          isSpecial && isCycle ? e.maxHp * 2 : dmg,
+          dmg,
           dir * knock,
           p,
-          p.state === 'attack3' || isSpecial
+          p.state === 'attack3'
         );
       }
     }
@@ -3181,7 +3391,7 @@ export class LastStandGame {
 
     e.hp -= dmg;
     e.flashTimer = 0.12;
-    attacker.gp = Math.min(attacker.maxGp, attacker.gp + 7);
+    attacker.gp = Math.min(attacker.maxGp, attacker.gp + 2);
     attacker.comboHits += 1;
     attacker.comboResetTimer = 2.0;
     attacker.score += dmg * 10;
@@ -3223,7 +3433,7 @@ export class LastStandGame {
       this.spawnBurst(e.x, e.y, 35, e.color, 26);
       this.addFloater(e.x, e.y, 75, 'SHATTERED!', e.color, 1.1);
       this.grantXp(attacker, e.isBoss ? 140 : 32);
-      attacker.score += e.isBoss ? 2500 : 250;
+      this.scoreKill(attacker, e.isBoss ? 2500 : 250, attacker.z > attacker.groundZ + 24);
       attacker.boost = Math.min(100, attacker.boost + 10);
       this.dropLoot(e);
     } else if (e.isBoss) {
@@ -3534,7 +3744,7 @@ export class LastStandGame {
             Math.abs(p.z - e.z) < 50
           ) {
             e.hitPlayerThisSwing = true;
-            this.damagePlayer(p, e.damage, mode === 'cycle' ? -250 : e.facing * 150);
+            this.damagePlayer(p, e.damage * FOE_DAMAGE, mode === 'cycle' ? -250 : e.facing * 150);
           }
         }
       }
@@ -3544,7 +3754,7 @@ export class LastStandGame {
         e.state = 'chase';
         e.vx = 0;
         e.vy = 0;
-        e.attackCooldown = e.isBoss ? (e.enraged ? 0.5 : 0.85) : e.doorGuard && !e.enraged ? 3 : 1.05;
+        e.attackCooldown = e.isBoss ? (e.enraged ? 0.5 : 0.85) : e.doorGuard && !e.enraged ? 3 : 0.85;
       }
       return;
     }
@@ -3902,6 +4112,8 @@ export class LastStandGame {
     const difficultyDamage = this.difficulty === 0 ? 0.65 : this.difficulty === 2 ? 1.38 : 1;
     const dmg = Math.max(3, Math.round(rawDmg * difficultyDamage) - p.defBonus - p.profile.defense);
     p.hp -= dmg;
+    this.waveHurt = true;
+    this.stageHurt = true;
     p.flashTimer = 0.16;
     p.invulnTimer = 0.75;
     p.comboHits = 0;
@@ -3945,6 +4157,7 @@ export class LastStandGame {
           pr.vy = (dy / dist) * 320;
           if (dist < 28) {
             pr.life = 0;
+            owner.discs = Math.min(MAX_DISCS, owner.discs + 1);
           }
         }
       }
@@ -3992,14 +4205,13 @@ export class LastStandGame {
           if (p.state === 'ko') continue;
           if (p.invulnTimer > 0) {
             if (
-              mode === 'plane' &&
               p.dodgeRollTimer > 0 &&
               !pr.hitIds.has(p.slot) &&
               Math.abs(p.x - pr.x) < 60 &&
               Math.abs(p.y - pr.y) < 28
             ) {
               pr.hitIds.add(p.slot);
-              this.addFloater(p.x, p.y, 60, 'DODGED!', '#6eff3d', 0.95);
+              this.award(p, 60, 'CLOSE CALL', '#6eff3d');
             }
             continue;
           }
@@ -4008,7 +4220,7 @@ export class LastStandGame {
             Math.abs(p.y - pr.y) < (mode === 'plane' ? 18 : 28) &&
             Math.abs(p.z - pr.z) < 46
           ) {
-            this.damagePlayer(p, pr.damage, (pr.vx >= 0 ? 1 : -1) * 130);
+            this.damagePlayer(p, pr.damage * FOE_DAMAGE, (pr.vx >= 0 ? 1 : -1) * 130);
             pr.life = 0;
           }
         }
@@ -4045,9 +4257,9 @@ export class LastStandGame {
             soundEngine.playSfx('powerup');
             this.addFloater(pk.x, pk.y, 45, '+45 HP!', '#00f5ff', 0.95);
           } else if (pk.kind === 'cell') {
-            p.gp = Math.min(p.maxGp, p.gp + 45);
+            p.gp = Math.min(p.maxGp, p.gp + 30);
             soundEngine.playSfx('powerup');
-            this.addFloater(pk.x, pk.y, 45, '+45 GP!', '#6eff3d', 0.95);
+            this.addFloater(pk.x, pk.y, 45, '+30 CHARGE!', '#6eff3d', 0.95);
           } else if (pk.kind === 'bat') {
             p.batTimer = 12;
             soundEngine.playSfx('levelUp');
@@ -4074,11 +4286,15 @@ export class LastStandGame {
     this.persistSave();
 
     if (this.stageIndex < STAGES.length - 1) {
+      this.saveRun(this.stageIndex + 1);
       this.shopIndex = 0;
       this.shopLockTimer = 0.8;
       this.screen = 'shop';
       soundEngine.playMusic('shop');
     } else {
+      this.saved.run = null;
+      writeSave(this.saved);
+      this.titleOption = 0;
       this.screen = 'victory';
       soundEngine.playMusic('victory');
     }
@@ -4086,11 +4302,11 @@ export class LastStandGame {
 
   private persistSave(): void {
     const totalScore = this.players.reduce((sum, p) => sum + p.score, 0);
-    this.saved.highScore = Math.max(this.saved.highScore, totalScore);
+    addScore(this.saved, { id: this.runId, name: this.players[0].name, score: totalScore, sector: this.stageIndex + 1 });
     this.saved.bestStage = Math.max(this.saved.bestStage, this.stageIndex + 1);
     this.saved.totalDefeated += this.sessionDefeated;
     this.sessionDefeated = 0;
-    platform.saveProgress(this.saved);
+    writeSave(this.saved);
   }
 
   private spawnBurst(x: number, y: number, z: number, color: string, count: number): void {
@@ -4157,6 +4373,11 @@ export class LastStandGame {
     this.floaters = this.floaters.filter((f) => f.life > 0);
   }
 
+  // What the settings menu was opened over
+  private get stageScreen(): GameScreen {
+    return this.screen === 'paused' ? this.menuFrom : this.screen;
+  }
+
   private render(): void {
     this.clickZones = [];
     this.canvas.style.cursor =
@@ -4165,6 +4386,7 @@ export class LastStandGame {
     ctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
     ctx.clearRect(0, 0, this.viewW, H);
 
+    const scene = this.stageScreen;
     ctx.save();
     if (this.shakeTimer > 0) {
       const sx = (Math.random() - 0.5) * this.shakeStrength * 2;
@@ -4172,33 +4394,33 @@ export class LastStandGame {
       ctx.translate(sx, sy);
     }
 
-    if (this.screen === 'title') {
+    if (scene === 'title') {
       this.renderTitle(ctx);
-    } else if (this.screen === 'difficulty') {
+    } else if (scene === 'difficulty') {
       this.renderDifficulty(ctx);
-    } else if (this.screen === 'char_select') {
+    } else if (scene === 'char_select') {
       this.renderCharSelect(ctx);
-    } else if (this.screen === 'customize') {
+    } else if (scene === 'customize') {
       this.renderCustomize(ctx);
-    } else if (this.screen === 'story') {
+    } else if (scene === 'story') {
       this.renderStory(ctx);
-    } else if (this.screen === 'shop') {
+    } else if (scene === 'shop') {
       this.renderShop(ctx);
-    } else if (this.screen === 'victory') {
+    } else if (scene === 'victory') {
       this.renderVictory(ctx);
     } else {
       this.renderGameplay(ctx);
-      if (this.screen === 'stage_intro') this.renderStageIntro(ctx);
+      if (scene === 'stage_intro') this.renderStageIntro(ctx);
       if (this.warmUp) {
         this.warmUp = false;
         touchScenery(ctx, this.currentStage());
       }
-      if (this.screen === 'encounter') this.renderEncounterOverlay(ctx);
-      if (this.screen === 'cutscene') this.renderWinOverlay(ctx);
-      if (this.screen === 'paused') this.renderPauseOverlay(ctx);
-      if (this.screen === 'gameover') this.renderGameOverOverlay(ctx);
+      if (scene === 'encounter') this.renderEncounterOverlay(ctx);
+      if (scene === 'cutscene') this.renderWinOverlay(ctx);
+      if (scene === 'gameover') this.renderGameOverOverlay(ctx);
     }
 
+    if (this.screen === 'paused') this.renderPauseOverlay(ctx);
     ctx.restore();
 
     this.renderTopRightControls(ctx);
@@ -4215,56 +4437,32 @@ export class LastStandGame {
   }
 
   private renderTopRightControls(ctx: CanvasRenderingContext2D): void {
-    const muted = soundEngine.isMuted();
-    const bx = this.viewW - 108 - this.inset.right;
-    const by = 10;
-    const bw = 96;
-    const bh = 26;
+    if (this.screen === 'gameover' || this.screen === 'victory') return;
+    const open = this.screen === 'paused';
+    const x = this.viewW - 32 - this.inset.right;
+    const y = 30;
     ctx.save();
-    ctx.fillStyle = 'rgba(8, 12, 28, 0.78)';
-    ctx.strokeStyle = muted ? '#ff3b3b' : '#00f5ff';
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(bx, by, bw, bh);
-    ctx.strokeRect(bx, by, bw, bh);
-    ctx.fillStyle = muted ? '#ff3b3b' : '#00f5ff';
-    ctx.font = 'bold 11px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(`SFX: ${muted ? 'OFF' : 'ON'}${this.controls.touch ? '' : ' [M]'}`, bx + bw / 2, by + 17);
+    ctx.fillStyle = 'rgba(8, 12, 28, 0.82)';
+    ctx.strokeStyle = open ? '#ffe600' : '#00f5ff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(x - 22, y - 20, 44, 40, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.translate(x, y);
+    ctx.fillStyle = open ? '#ffe600' : '#00f5ff';
+    ctx.beginPath();
+    for (let i = 0; i < 32; i++) {
+      const a = (i / 32) * Math.PI * 2;
+      const r = i % 4 < 2 ? 13 : 9.5;
+      ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.moveTo(4.2, 0);
+    ctx.arc(0, 0, 4.2, 0, Math.PI * 2, true);
+    ctx.fill();
     ctx.restore();
-
-    this.clickZones.push({
-      x: bx,
-      y: by,
-      w: bw,
-      h: bh,
-      action: () => soundEngine.toggleUserMute(),
-    });
-
-    if (!document.fullscreenEnabled && (!this.controls.touch || this.isStandalone() || window.self !== window.top)) return;
-    const fx = this.viewW - 108 - this.inset.right;
-    const fy = 42;
-    const fw = 96;
-    const fh = 24;
-    const isFull = Boolean(document.fullscreenElement);
-    ctx.save();
-    ctx.fillStyle = 'rgba(8, 12, 28, 0.78)';
-    ctx.strokeStyle = '#ff2bd6';
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(fx, fy, fw, fh);
-    ctx.strokeRect(fx, fy, fw, fh);
-    ctx.fillStyle = '#ff2bd6';
-    ctx.font = 'bold 11px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(this.controls.touch ? (isFull ? 'EXIT FULL' : 'FULL SCREEN') : isFull ? 'EXIT [F]' : 'FIT [F]', fx + fw / 2, fy + 16);
-    ctx.restore();
-
-    this.clickZones.push({
-      x: fx,
-      y: fy,
-      w: fw,
-      h: fh,
-      action: () => this.toggleFullscreen(),
-    });
+    this.clickZones.push({ x: x - 34, y: 0, w: 66 + this.inset.right, h: 62, action: () => this.openSettings() });
   }
 
   private renderControlsButton(ctx: CanvasRenderingContext2D): void {
@@ -4345,7 +4543,7 @@ export class LastStandGame {
     ctx.fillText('SHOTS FLY STRAIGHT: PUT THE CROSSHAIR ON THE ENEMY FIRST', W / 2, 356);
     ctx.fillText(
       this.currentStage().mode === 'plane'
-        ? this.hint('[A] [D]: AIM   |   [W] [S]: FLY OVER OR UNDER   |   [K] / CLICK: GUN   |   [CTRL]: DODGE', 'STICK: AIM AND FLY OVER OR UNDER   |   HOLD ATK TO SHOOT   |   DODGE SHOTS')
+        ? this.hint('[W] [A] [S] [D]: FLY AND AIM   |   [K] / CLICK: GUN   |   [CTRL]: DODGE SHOTS   |   [U]: SPECIAL', 'STICK FLIES AND AIMS   |   HOLD ATK TO SHOOT   |   DODGE SHOTS')
         : this.hint('[A] [D]: AIM   |   [K] / CLICK: GUN   |   [CTRL]: DODGE SHOTS   |   [SPACE]: JUMP BARRIERS', 'STICK AIMS   |   HOLD ATK TO SHOOT   |   DODGE SHOTS   |   JUMP BARRIERS'),
       W / 2,
       382
@@ -4380,13 +4578,13 @@ export class LastStandGame {
     ctx.fillText('5 SECTORS: ON-FOOT  //  BIKE  //  MAINFRAME  //  CAR  //  JET', W / 2, 192);
     ctx.restore();
 
-    const options = CO_OP && !this.controls.touch ? ['1 PLAYER ARCADE', '2 PLAYERS LOCAL CO-OP'] : ['PLAY'];
-    options.forEach((label, idx) => {
+    const options = this.titleOptions();
+    options.forEach(({ label, run }, idx) => {
       const selected = this.titleOption === idx;
-      const bw = 340;
+      const bw = 380;
       const bh = 48;
       const bx = W / 2 - bw / 2;
-      const by = (options.length > 1 ? 248 : 280) + idx * 64;
+      const by = (options.length > 1 ? 224 : 250) + idx * 58;
 
       ctx.save();
       ctx.fillStyle = selected ? 'rgba(0, 245, 255, 0.2)' : 'rgba(10, 14, 34, 0.8)';
@@ -4398,7 +4596,7 @@ export class LastStandGame {
       ctx.fillStyle = selected ? '#ffffff' : '#8e98c4';
       ctx.font = 'bold 20px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText((selected ? '> ' : '  ') + label, W / 2, by + 31);
+      ctx.fillText((selected ? '> ' : '') + label, W / 2, by + 31);
       ctx.restore();
 
       this.clickZones.push({
@@ -4408,50 +4606,63 @@ export class LastStandGame {
         h: bh,
         action: () => {
           this.titleOption = idx;
-          if (this.controls.touch && document.fullscreenEnabled && !document.fullscreenElement) this.toggleFullscreen();
-          this.twoPlayer = idx === 1;
-          this.charReady = [false, false];
-          this.screen = 'difficulty';
           soundEngine.playSfx('menuConfirm');
-          soundEngine.playMusic('title');
+          run();
         },
       });
     });
+    this.renderScores(ctx, W / 2, 362);
 
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = '#6eff3d';
     ctx.font = 'bold 14px monospace';
     ctx.fillText(
-      `HIGH SCORE: ${this.saved.highScore.toLocaleString()}   |   DEFEATED: ${this.saved.totalDefeated}`,
+      `HIGH SCORE: ${this.saved.highScore.toLocaleString('en-US')}   |   DEFEATED: ${this.saved.totalDefeated}`,
       W / 2,
-      405
+      468
     );
 
     ctx.fillStyle = '#b4c0ec';
     ctx.font = '13px monospace';
     ctx.fillText(
       this.hint(
-        '[W] [A] [S] [D] Move | [J] Punch | [Q] Disc/Gun | [K] Fire | [SPACE] Jump | [SHIFT] Sprint/Boost | [CTRL] Dodge | [G] Vehicle/Rope/Jetpack | [U] Surge | [Z] Zoom',
+        '[W] [A] [S] [D] Move | [J] Punch | [Q] Disc/Gun | [K] Fire | [SPACE] Jump | [SHIFT] Sprint/Boost | [CTRL] Dodge | [G] Vehicle/Rope/Jetpack | [U] Special | [Z] Zoom',
         'Stick moves  |  Hold RUN / BOOST to go faster  |  ACT calls the vehicle and shoots the rope'
       ),
       W / 2,
-      455,
-      W - 40
-    );
-    ctx.fillStyle = '#ff95e6';
-    if (CO_OP && !this.controls.touch) ctx.fillText(
-      '2P CO-OP: P1 (WASD + F/X/H/R, Q swap, E aim, G vehicle/rope)  |  P2 (ARROWS + J/K/L/U, NUM 5 swap, 6 aim, 7 vehicle/rope)',
-      W / 2,
-      480,
+      492,
       W - 40
     );
 
     if (Math.floor(this.time * 2.5) % 2 === 0) {
       ctx.fillStyle = '#ffe600';
       ctx.font = 'bold 15px monospace';
-      ctx.fillText(this.hint('PRESS ENTER OR CLICK TO START', 'TAP TO START'), W / 2, 518);
+      ctx.fillText(this.hint('PRESS ENTER OR CLICK TO START', 'TAP TO START'), W / 2, 520);
     }
+    ctx.restore();
+  }
+
+  private renderScores(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const list = this.saved.scores;
+    if (!list.length) return;
+    ctx.save();
+    ctx.fillStyle = 'rgba(6, 10, 26, 0.72)';
+    ctx.fillRect(x - 190, y - 16, 380, 24 + list.length * 15);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#00f5ff';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText('TOP SCORES', x, y - 1);
+    ctx.font = '12px monospace';
+    list.forEach((s, i) => {
+      const row = y + 15 + i * 15;
+      ctx.fillStyle = i ? '#cfd8ff' : '#ffe600';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${i + 1}  ${s.name}`, x - 170, row);
+      ctx.fillText(`SECTOR 0${s.sector}`, x - 10, row);
+      ctx.textAlign = 'right';
+      ctx.fillText(s.score.toLocaleString('en-US'), x + 170, row);
+    });
     ctx.restore();
   }
 
@@ -4805,7 +5016,7 @@ export class LastStandGame {
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffe600';
       ctx.font = 'bold 11px monospace';
-      ctx.fillText(`SURGE: ${f.specialName}`, cx + cardW / 2, cy + 302);
+      ctx.fillText(`SPECIAL: ${f.specialName}`, cx + cardW / 2, cy + 302);
 
       if (isP1) {
         ctx.fillStyle = '#00f5ff';
@@ -4850,8 +5061,51 @@ export class LastStandGame {
       return;
     }
     this.renderWorld(ctx);
-    if (this.screen === 'encounter' || this.screen === 'cutscene') return;
+    if (this.stageScreen === 'encounter' || this.stageScreen === 'cutscene') return;
     this.renderBanners(ctx);
+  }
+
+  // Front face of the road deck, where the thumbs rest
+  private drawApron(ctx: CanvasRenderingContext2D, deep: number): void {
+    const W = this.viewW;
+    const color = this.currentStage().primaryColor;
+    const face = ctx.createLinearGradient(0, H, 0, H + deep);
+    face.addColorStop(0, '#111b31');
+    face.addColorStop(1, '#03050c');
+    ctx.fillStyle = face;
+    ctx.fillRect(0, H - 1, W, deep + 2);
+    ctx.fillStyle = color;
+    ctx.fillRect(0, H - 1, W, 2.5);
+    ctx.globalAlpha = 0.22;
+    ctx.fillRect(0, H + 1, W, 7);
+    ctx.globalAlpha = 0.3;
+    ctx.fillRect(0, H + deep * 0.55, W, 1.5);
+    const step = 150;
+    const scale = 1.45;
+    for (let x = -((this.camX * scale) % step) - step; x < W + step; x += step) {
+      ctx.fillRect(x, H + 8, 1.5, deep);
+      ctx.fillRect(x + 24, H + 18, 46, 3);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // The folded vehicle flies back to its owner as a spark
+  private drawFolding(ctx: CanvasRenderingContext2D): void {
+    for (const v of this.closing) {
+      const k = (v.t - 0.5) / 0.5;
+      if (k <= 0) continue;
+      const fromX = v.x - this.camX - 100 * (1 - k);
+      const toX = v.p.x - this.camX;
+      const x = fromX + (toX - fromX) * k * k;
+      const y = v.y - 34 + (v.p.y - v.p.z - 50 - v.y + 34) * k * k - Math.sin(Math.PI * k) * 46;
+      const r = 26 - 12 * k;
+      const glow = ctx.createRadialGradient(x, y, 0, x, y, r);
+      glow.addColorStop(0, '#ffffff');
+      glow.addColorStop(0.3, v.p.gridColor);
+      glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
   }
 
   private renderPov(ctx: CanvasRenderingContext2D, fight: PovFight): void {
@@ -4867,6 +5121,13 @@ export class LastStandGame {
     const shift = this.povShift;
     if (!shift) {
       fight.render(ctx, W, H, this.time, look, mount);
+      if (p.specialTimer > 0) {
+        ctx.save();
+        ctx.translate(W / 2 - (p.profile.id === 'pixx' ? 90 : 0), H * 0.86);
+        ctx.scale(2.3, 2.3);
+        drawSpecial(ctx, p.profile.id, 1 - p.specialTimer / SPECIAL_TIME, p.gridColor, 1);
+        ctx.restore();
+      }
       return;
     }
     const smooth = (a: number, b: number, v: number): number => {
@@ -4879,7 +5140,7 @@ export class LastStandGame {
     const chase = 1 - smooth(0.55, 1, q);
     if (whip < 1) {
       const fx = p.x - this.camX;
-      const fy = p.y - p.z - 30;
+      const fy = p.y - p.z - 30 + this.camY;
       ctx.save();
       ctx.translate(-W * whip * 1.02, 0);
       ctx.scale(1 + whip * 0.7, 1);
@@ -4920,31 +5181,30 @@ export class LastStandGame {
   }
 
   private traceWarp(ctx: CanvasRenderingContext2D, x: number, k: number): void {
-    traceRoadPortal(ctx, x, this.camX, this.viewW, 1 + k * 2, 52 + k * k * this.viewW * 1.7);
+    traceRoadPortal(ctx, x, this.camX, 1 + k * k * 9, this.currentStage().mode !== 'plane');
   }
 
   private renderWorld(ctx: CanvasRenderingContext2D): void {
     const W = this.viewW;
     const stage = this.currentStage();
     ctx.save();
-    if (this.screen === 'encounter' || this.screen === 'cutscene') {
+    const scene = this.stageScreen;
+    if (scene === 'encounter' || scene === 'cutscene') {
       const { z } = this.cam;
       const fx = Math.max(W / 2 / z, Math.min(W - W / 2 / z, this.cam.x));
       const fy = Math.max(H / 2 / z, Math.min(H - H / 2 / z, this.cam.y));
       ctx.translate(W / 2, H / 2);
       ctx.scale(z, z);
       ctx.translate(-fx, -fy);
-    } else if (!this.pov && this.view.z !== 1 && this.screen !== 'stage_intro') {
+    } else if (!this.pov && this.view.z !== 1 && scene !== 'stage_intro') {
       const { x, y, z } = this.view;
       ctx.translate(W / 2, H / 2);
       ctx.scale(z, z);
       ctx.translate(-x, -y);
     }
     ctx.save();
-    if (this.camY > 0.5) {
-      ctx.translate(0, this.camY);
-      drawSkyAbove(ctx, stage, this.camX, this.time, W, this.camY, this.realm);
-    }
+    if (Math.abs(this.camY) > 0.5) ctx.translate(0, this.camY);
+    if (this.camY > 0.5) drawSkyAbove(ctx, stage, this.camX, this.time, W, this.camY, this.realm);
     if (this.warp) {
       this.renderBackdrop(ctx, this.warp.from);
       const k = this.warp.t / 1.1;
@@ -4988,6 +5248,7 @@ export class LastStandGame {
     for (const c of this.roadChallenges) {
       if (c.kind === 'skyway' && !this.flights.some((f) => f?.challenge === c)) for (const h of skywayFuel(c)) drawFuelCell(ctx, h, this.camX, W, this.worldTime);
     }
+    for (const v of this.closing) drawClosing(ctx, v.p, v.x - this.camX, v.y, v.t, this.time, stage.mode);
     for (const v of this.parked) drawParked(ctx, v.p, v.x - this.camX, v.y, this.time, stage.mode, Math.sin(Math.PI * Math.min(1, v.t / DISMOUNT)));
     this.renderEnemyAimWarnings(ctx);
 
@@ -5007,7 +5268,7 @@ export class LastStandGame {
       if (portal.used || portal.open <= 0 || Math.abs(portal.x - this.camX - W / 2) > W) continue;
       const inside = () => this.renderBackdrop(ctx, portal.to);
       items.push({ y: 0, fn: () => drawRoadPortal(ctx, portal, this.camX, W, this.time, stage.mode !== 'plane', inside) });
-      items.push({ y: 9999, fn: () => drawRoadPortalFront(ctx, portal, this.camX, W) });
+      items.push({ y: 9999, fn: () => drawRoadPortalFront(ctx, portal, this.camX, stage.mode !== 'plane') });
     }
     for (const b of this.skyBlocks) items.push({ y: 0, fn: () => drawSkyBlock(ctx, b, this.camX, W, this.worldTime, lead) });
     for (const c of this.roadChallenges) {
@@ -5032,6 +5293,8 @@ export class LastStandGame {
     items.sort((a, b) => a.y - b.y);
     for (const it of items) it.fn();
     drawGatePosts(ctx, this.roadChallenges, this.camX, W);
+    if (this.camY < -0.5) this.drawApron(ctx, -this.camY);
+    this.drawFolding(ctx);
     if (!this.bossBannerTimer) {
       const { x: cx, y: cy, z } = this.view;
       const { left, top, unit } = this.page;
@@ -5068,7 +5331,7 @@ export class LastStandGame {
       ctx.restore();
     }
 
-    if (this.screen !== 'encounter' && this.screen !== 'cutscene' && !this.pov) this.renderAim(ctx);
+    if (scene !== 'encounter' && scene !== 'cutscene' && !this.pov) this.renderAim(ctx);
     ctx.restore();
     ctx.restore();
   }
@@ -5099,17 +5362,6 @@ export class LastStandGame {
       ctx.restore();
     }
 
-    if (this.waveSpawned && !this.waveCleared && !this.bossBannerTimer && !this.pov) {
-      const left = this.enemies.filter((e) => e.hp > 0).length + this.reserve.length;
-      ctx.save();
-      ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(5, 8, 18, 0.7)';
-      ctx.fillRect(W / 2 - 74, 92, 148, 24);
-      ctx.fillStyle = '#ffe600';
-      ctx.font = 'bold 13px monospace';
-      ctx.fillText(`ENEMIES LEFT ${left}`, W / 2, 108);
-      ctx.restore();
-    }
     const nextAmbush = stage.ambushes?.[this.ambushIndex];
     if (nextAmbush && this.enemies.length && this.players[0].x > nextAmbush.at * finishLineX(stage)) {
       ctx.save();
@@ -5169,7 +5421,7 @@ export class LastStandGame {
         p.gridColor
       );
     }
-    if (this.screen === 'stage_intro') {
+    if (this.stageScreen === 'stage_intro') {
       this.drawArrival(ctx, p);
       return;
     }
@@ -5447,6 +5699,12 @@ export class LastStandGame {
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 17px monospace';
       ctx.fillText(this.players.map((p) => `${p.name}  LV.${p.level}  ${p.score.toLocaleString()} PTS`).join('   //   '), W / 2, 154);
+      ctx.fillStyle = '#ffe600';
+      ctx.fillText(this.bonuses.map(([label, points]) => `${label} +${points.toLocaleString('en-US')}`).join('   '), W / 2, 180);
+      if (this.beaten) {
+        ctx.fillStyle = '#6eff3d';
+        ctx.fillText('NEW HIGH SCORE!', W / 2, 206);
+      }
     }
     ctx.globalAlpha = 0.7;
     ctx.shadowBlur = 0;
@@ -5494,9 +5752,12 @@ export class LastStandGame {
       ctx.fillRect(hx + 10, hy + 25, Math.max(0, (266 * p.hp) / p.maxHp), 12);
 
       ctx.fillStyle = '#1b1f3a';
-      ctx.fillRect(hx + 10, hy + 42, 180, 8);
-      ctx.fillStyle = p.gp >= 35 ? '#6eff3d' : '#ff9500';
-      ctx.fillRect(hx + 10, hy + 42, (180 * p.gp) / p.maxGp, 8);
+      ctx.fillRect(hx + 10, hy + 42, 116, 8);
+      const charged = p.gp >= p.maxGp;
+      ctx.fillStyle = charged ? '#6eff3d' : '#ff9500';
+      ctx.fillRect(hx + 10, hy + 42, (116 * p.gp) / p.maxGp, 8);
+      ctx.font = 'bold 11px monospace';
+      ctx.fillText(charged ? 'READY!' : 'SPECIAL', hx + 133, hy + 50);
 
       ctx.fillStyle = '#ffe600';
       ctx.font = 'bold 11px monospace';
@@ -5507,12 +5768,19 @@ export class LastStandGame {
       ctx.fillStyle = p.weapon === 1 ? '#ffffff' : '#9aa6d8';
       ctx.fillText(`${idx === 0 ? this.hint('[Q]', 'TAP') : '[NUM5]'} ${p.weapon === 1 ? 'GUN ' : 'DISC'}`, hx + 10, hy + 72);
       for (let i = 0; i < MAX_AMMO; i++) {
-        ctx.fillStyle = p.ammo >= i + 1 ? p.gridColor : '#1b1f3a';
-        ctx.fillRect(hx + (idx === 0 ? 72 : 88) + i * 8, hy + 63, 6, 10);
+        ctx.fillStyle = p.ammo >= i + 1 ? (p.reloading ? '#ff9500' : p.gridColor) : '#1b1f3a';
+        ctx.fillRect(hx + 66 + i * 6, hy + 63, 4.5, 10);
+      }
+      for (let i = 0; i < MAX_DISCS; i++) {
+        ctx.strokeStyle = p.discs >= i + 1 ? p.gridColor : '#3a426e';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(hx + 110 + i * 13, hy + 68, 4, 0, Math.PI * 2);
+        ctx.stroke();
       }
       if (mode !== 'plane' && !p.riding) {
         ctx.fillStyle = p.winded ? '#ff3b3b' : '#9aa6d8';
-        ctx.fillText(p.winded ? 'TIRED' : 'STAMINA', hx + 136, hy + 72);
+        ctx.fillText(p.winded ? 'TIRED' : 'STAMINA', hx + 141, hy + 72);
         ctx.fillStyle = '#1b1f3a';
         ctx.fillRect(hx + 190, hy + 63, 86, 10);
         ctx.fillStyle = p.winded ? '#ff3b3b' : p.sprinting ? '#ffffff' : '#6eff3d';
@@ -5520,7 +5788,7 @@ export class LastStandGame {
       }
       if ((mode === 'cycle' || mode === 'car') && p.riding) {
         ctx.fillStyle = '#9aa6d8';
-        ctx.fillText('BOOST', hx + 142, hy + 72);
+        ctx.fillText('BOOST', hx + 141, hy + 72);
         ctx.fillStyle = '#1b1f3a';
         ctx.fillRect(hx + 180, hy + 63, 96, 10);
         ctx.fillStyle = p.boosting ? '#ffffff' : '#ff9500';
@@ -5546,7 +5814,7 @@ export class LastStandGame {
       if (p.comboHits >= 2) {
         ctx.fillStyle = '#ff2bd6';
         ctx.font = '900 18px monospace';
-        ctx.fillText(`${p.comboHits} HIT COMBO!`, hx + 8, hy + 106);
+        ctx.fillText(`${p.comboHits} HIT COMBO!${this.chain.n > 1 ? `  x${Math.min(3, 1 + (this.chain.n - 1) * 0.25)}` : ''}`, hx + 8, hy + 106);
       }
       ctx.restore();
     });
@@ -5555,9 +5823,9 @@ export class LastStandGame {
     ctx.fillStyle = '#cfd8ff';
     ctx.font = 'bold 12px monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(this.currentStage().name, W - 118 - this.inset.right, 27);
+    ctx.fillText(this.currentStage().name, W - 64 - this.inset.right, 27);
     ctx.fillStyle = this.realm === 'earth' ? '#ffb45e' : '#52dcff';
-    ctx.fillText(this.realm === 'earth' ? 'WORLD: EARTH' : 'WORLD: THE GRID', W - 118 - this.inset.right, 45);
+    ctx.fillText(this.realm === 'earth' ? 'WORLD: EARTH' : 'WORLD: THE GRID', W - 64 - this.inset.right, 45);
     ctx.restore();
 
     if (!this.pov && (this.currentStage().mode === 'cycle' || this.currentStage().mode === 'car')) {
@@ -5632,7 +5900,7 @@ export class LastStandGame {
     ctx.font = 'bold 14px monospace';
     const modeHint =
       st.mode === 'cycle'
-        ? 'BIKE: [G] SUMMON  |  [SPACE] JUMP  |  [SHIFT] BOOST  |  [K] WEAPON  |  [U] SURGE'
+        ? 'BIKE: [G] SUMMON  |  [SPACE] JUMP  |  [SHIFT] BOOST  |  [K] WEAPON  |  [U] SPECIAL'
         : st.mode === 'car'
         ? 'CAR: [G] SUMMON  |  [SPACE] JUMP  |  [SHIFT] BOOST  |  [K] WEAPON  |  [U] SPECIAL'
         : st.mode === 'plane'
@@ -5715,16 +5983,10 @@ export class LastStandGame {
 
     const footerButtons = [
       {
-        label: 'FREE +50 BITS (WATCH SHORT AD)',
-        color: '#6eff3d',
-        idx: SHOP_ITEMS.length,
-        y: 394,
-      },
-      {
         label: `ENTER SECTOR 0${this.stageIndex + 2} ==>`,
         color: '#ff2bd6',
-        idx: SHOP_ITEMS.length + 1,
-        y: 452,
+        idx: SHOP_ITEMS.length,
+        y: 420,
       },
     ];
 
@@ -5767,21 +6029,15 @@ export class LastStandGame {
     ctx.textAlign = 'center';
     ctx.fillStyle = '#00f5ff';
     ctx.font = '900 40px monospace';
-    ctx.fillText('SYSTEM PAUSED', W / 2, 108);
+    ctx.fillText('SETTINGS', W / 2, 84);
     ctx.restore();
 
-    const opts = [
-      'RESUME MISSION',
-      soundEngine.isUserMuted() ? 'AUDIO: MUTED' : 'AUDIO: ON',
-      `GAME SPEED: ${quality.speed}`,
-      `GRAPHICS: ${quality.graphics}`,
-      this.controls.touch ? 'MOVE TOUCH BUTTONS' : 'CHANGE KEYS',
-      'QUIT TO TITLE',
-    ];
-    opts.forEach((lbl, i) => {
-      const bx = W / 2 - 170;
-      const by = 138 + i * 60;
-      const bw = 340;
+    this.clickZones = [];
+    const opts = this.pauseOptions();
+    opts.forEach(({ label: lbl, run }, i) => {
+      const bx = W / 2 - 190;
+      const by = 112 + i * 57;
+      const bw = 380;
       const bh = 46;
       const sel = this.pauseIndex === i;
 
@@ -5804,7 +6060,8 @@ export class LastStandGame {
         h: bh,
         action: () => {
           soundEngine.playSfx('menuConfirm');
-          this.activatePauseOption(i);
+          this.pauseIndex = i;
+          run();
         },
       });
     });
@@ -5886,7 +6143,7 @@ export class LastStandGame {
 
     ctx.fillStyle = '#ff2bd6';
     ctx.font = 'bold 18px monospace';
-    ctx.fillText(`HIGH SCORE: ${this.saved.highScore.toLocaleString()}`, W / 2, 310);
+    ctx.fillText(`HIGH SCORE: ${this.saved.highScore.toLocaleString('en-US')}`, W / 2, 310);
 
     const bx = W / 2 - 160;
     const by = 370;

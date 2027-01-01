@@ -88,6 +88,10 @@ export interface Player {
   tilt: number; // lean on slopes (radians)
   weapon: 0 | 1; // 0 = disc, 1 = gun
   ammo: number; // gun charge, 0..MAX_AMMO, refills by itself
+  reloading: boolean; // emptied: no shots until it is full again
+  discs: number; // discs in hand, 0..2
+  specialTimer: number; // counts down while the special weapon is out
+  specialHits: Set<number>;
   aimId: number; // enemy the gun is locked on, 0 = none
   boost: number; // race boost, 0..100
   boosting: boolean;

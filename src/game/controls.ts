@@ -2,7 +2,8 @@ import { InputManager } from './input';
 import { isHandheld } from './quality';
 import { GAME_TITLE } from './title';
 
-type TouchId = 'stick' | 'light' | 'jump' | 'heavy' | 'gun' | 'dodge' | 'boost' | 'special' | 'action' | 'aim' | 'pause' | 'zoom';
+type TouchId = 'stick' | 'light' | 'jump' | 'heavy' | 'gun' | 'dodge' | 'boost' | 'special' | 'action' | 'aim' | 'zoom';
+export type ControlSet = 'foot' | 'ride' | 'jet';
 
 interface Spot {
   x: number; // centre, as a share of the screen
@@ -11,32 +12,40 @@ interface Spot {
 }
 type Layout = Record<TouchId, Spot>;
 
-const DEFAULT_LAYOUT: Layout = {
-  stick: { x: 0.13, y: 0.73, s: 0.28 },
-  light: { x: 0.905, y: 0.8, s: 0.18 },
-  jump: { x: 0.785, y: 0.86, s: 0.155 },
-  heavy: { x: 0.93, y: 0.55, s: 0.13 },
-  gun: { x: 0.81, y: 0.62, s: 0.14 },
-  dodge: { x: 0.675, y: 0.88, s: 0.125 },
-  boost: { x: 0.695, y: 0.67, s: 0.125 },
-  special: { x: 0.83, y: 0.39, s: 0.115 },
-  action: { x: 0.93, y: 0.32, s: 0.125 },
-  aim: { x: 0.725, y: 0.47, s: 0.105 },
-  pause: { x: 0.62, y: 0.075, s: 0.1 },
-  zoom: { x: 0.54, y: 0.075, s: 0.1 },
+const BASE: Layout = {
+  stick: { x: 0.125, y: 0.8, s: 0.27 },
+  light: { x: 0.91, y: 0.83, s: 0.175 },
+  jump: { x: 0.8, y: 0.88, s: 0.15 },
+  heavy: { x: 0.935, y: 0.6, s: 0.125 },
+  gun: { x: 0.825, y: 0.665, s: 0.135 },
+  dodge: { x: 0.695, y: 0.9, s: 0.12 },
+  boost: { x: 0.715, y: 0.735, s: 0.12 },
+  special: { x: 0.845, y: 0.475, s: 0.115 },
+  action: { x: 0.94, y: 0.42, s: 0.12 },
+  aim: { x: 0.74, y: 0.58, s: 0.095 },
+  zoom: { x: 0.6, y: 0.075, s: 0.095 },
 };
-const TOP_ROW: TouchId[] = ['pause', 'zoom'];
+const SETS: { id: ControlSet; label: string }[] = [
+  { id: 'foot', label: 'PLAYER' },
+  { id: 'ride', label: 'VEHICLE' },
+  { id: 'jet', label: 'JET' },
+];
+const copy = (l: Layout): Layout => JSON.parse(JSON.stringify(l)) as Layout;
+const defaultLayout = (set: ControlSet): Layout => (set === 'jet' ? { ...copy(BASE), dodge: { x: 0.8, y: 0.88, s: 0.145 } } : copy(BASE));
+const NOT_ON_JET: TouchId[] = ['jump', 'boost', 'action'];
+const TOP_ROW: TouchId[] = ['zoom'];
 // Phones fill this box; on tablets the buttons stay this size, near the thumbs
 const REACH = { w: 1180, h: 560 };
-const defaultLayout = (): Layout => JSON.parse(JSON.stringify(DEFAULT_LAYOUT)) as Layout;
 const LABELS: Record<TouchId, string> = {
-  stick: '', light: 'ATK', jump: 'JUMP', heavy: 'DISC', gun: 'GUN', dodge: 'DODGE', boost: 'RUN', special: 'SURGE', action: 'ACT', aim: 'AIM', pause: 'II', zoom: 'ZOOM',
+  stick: '', light: 'ATK', jump: 'JUMP', heavy: 'DISC', gun: 'GUN', dodge: 'DODGE', boost: 'RUN', special: 'SPECIAL', action: 'ACT', aim: 'AIM', zoom: 'ZOOM',
 };
 const COLORS: Record<TouchId, string> = {
-  stick: '#00f5ff', light: '#00f5ff', jump: '#6eff3d', heavy: '#ff2bd6', gun: '#ff2bd6', dodge: '#6eff3d', boost: '#ff9500', special: '#ffe600', action: '#ffe600', aim: '#cfd8ff', pause: '#cfd8ff', zoom: '#6eff3d',
+  stick: '#00f5ff', light: '#00f5ff', jump: '#6eff3d', heavy: '#ff2bd6', gun: '#ff2bd6', dodge: '#6eff3d', boost: '#ff9500', special: '#ffe600', action: '#ffe600', aim: '#cfd8ff', zoom: '#6eff3d',
 };
-const LAYOUT_STORE = 'last_stand_touch_v1';
-const KEY_STORE = 'last_stand_keys_v1';
+const LAYOUT_STORE = 'last_stand_touch_v2';
+const KEY_STORE = 'last_stand_keys_v2';
+const OLD_LAYOUT = 'last_stand_touch_v1';
+const OLD_KEYS = 'last_stand_keys_v1';
 
 const KEY_ACTIONS: [string, string][] = [
   ['MOVE UP', 'KeyW'], ['MOVE DOWN', 'KeyS'], ['MOVE LEFT', 'KeyA'], ['MOVE RIGHT', 'KeyD'],
@@ -44,6 +53,7 @@ const KEY_ACTIONS: [string, string][] = [
   ['JUMP', 'Space'], ['RUN / BOOST', 'ShiftLeft'], ['DODGE / FLIP', 'ControlLeft'], ['ROPE / VEHICLE', 'KeyG'],
   ['SWITCH WEAPON', 'KeyQ'], ['NEXT TARGET', 'KeyE'], ['POV VIEW', 'KeyV'], ['ZOOM IN / OUT', 'KeyZ'],
 ];
+const NO_JET_KEYS = ['Space', 'ShiftLeft', 'KeyG'];
 const RESERVED = ['Escape', 'Enter', 'KeyP', 'KeyF', 'KeyM', 'KeyT', 'Tab', 'F5', 'F11', 'F12', 'MetaLeft', 'MetaRight'];
 
 const keyLabel = (code: string): string =>
@@ -69,6 +79,8 @@ export interface TouchContext {
   back: boolean; // a menu that can be left
   mode: 'foot' | 'ride' | 'plane' | 'pov' | 'povjet';
   act: boolean; // the action button would do something right now
+  special: string;
+  charged: boolean; // the special weapon is ready
 }
 
 export class Controls {
@@ -77,9 +89,10 @@ export class Controls {
   private readonly held: { el: HTMLElement; drop: () => void }[] = [];
   public onPause?: () => void;
   public onEditorClosed?: () => void;
-  private layout: Layout;
+  private layouts: Record<ControlSet, Layout>;
+  private set: ControlSet = 'foot';
   private alpha: number;
-  private bindings: Record<string, string>;
+  private allBindings: Record<ControlSet, Record<string, string>>;
   private readonly root: HTMLElement;
   private readonly pads = {} as Record<TouchId, HTMLElement>;
   private readonly nub: HTMLElement;
@@ -92,21 +105,29 @@ export class Controls {
   private contextKey = '';
 
   constructor(private readonly input: InputManager) {
-    const saved = read<{ layout: Partial<Layout>; alpha: number }>(LAYOUT_STORE);
-    this.layout = defaultLayout();
-    for (const id of Object.keys(DEFAULT_LAYOUT) as TouchId[]) {
-      const s = saved?.layout?.[id];
-      if (s && [s.x, s.y, s.s].every(Number.isFinite)) this.layout[id] = { x: s.x, y: s.y, s: s.s };
+    const saved = read<{ layouts: Partial<Record<ControlSet, Partial<Layout>>>; alpha: number }>(LAYOUT_STORE);
+    const old = saved ? null : read<{ layout: Partial<Layout>; alpha: number }>(OLD_LAYOUT);
+    const keys = read<Partial<Record<ControlSet, Record<string, string>>>>(KEY_STORE);
+    const oldKeys = keys ? null : read<Record<string, string>>(OLD_KEYS);
+    this.layouts = { foot: defaultLayout('foot'), ride: defaultLayout('ride'), jet: defaultLayout('jet') };
+    this.allBindings = { foot: {}, ride: {}, jet: {} };
+    for (const { id: set } of SETS) {
+      const from = saved?.layouts?.[set] ?? old?.layout;
+      for (const id of Object.keys(BASE) as TouchId[]) {
+        const s = from?.[id];
+        if (s && [s.x, s.y, s.s].every(Number.isFinite)) this.layouts[set][id] = { x: s.x, y: s.y, s: s.s };
+      }
+      const mine = keys?.[set] ?? oldKeys ?? {};
+      for (const [, code] of KEY_ACTIONS) this.allBindings[set][code] = typeof mine[code] === 'string' ? mine[code] : code;
     }
-    this.alpha = Number.isFinite(saved?.alpha) ? (saved as { alpha: number }).alpha : 0.75;
-    const keys = read<Record<string, string>>(KEY_STORE) ?? {};
-    this.bindings = Object.fromEntries(KEY_ACTIONS.map(([, code]) => [code, typeof keys[code] === 'string' ? keys[code] : code]));
+    const alpha = saved?.alpha ?? old?.alpha;
+    this.alpha = typeof alpha === 'number' && Number.isFinite(alpha) ? alpha : 0.75;
     this.applyBindings();
 
     this.root = document.getElementById('touch-overlay') as HTMLElement;
     this.nub = document.createElement('div');
     this.nub.className = 'nub';
-    for (const id of Object.keys(DEFAULT_LAYOUT) as TouchId[]) {
+    for (const id of Object.keys(BASE) as TouchId[]) {
       const el = document.createElement('div');
       el.className = id === 'stick' ? 'pad stick' : 'pad';
       el.style.setProperty('--c', COLORS[id]);
@@ -145,6 +166,21 @@ export class Controls {
       if (e.isTrusted && !(e.target instanceof HTMLInputElement)) this.use(false);
     });
     this.checkRotation();
+  }
+
+  private get layout(): Layout {
+    return this.layouts[this.set];
+  }
+
+  private get bindings(): Record<string, string> {
+    return this.allBindings[this.set];
+  }
+
+  private useSet(set: ControlSet): void {
+    if (set === this.set) return;
+    this.set = set;
+    this.place();
+    this.applyBindings();
   }
 
   private keepSafariStill(shell: HTMLElement): void {
@@ -217,7 +253,8 @@ export class Controls {
   }
 
   public setContext(c: TouchContext): void {
-    const key = `${this.touch}|${this.editing}|${c.show}|${c.back}|${c.mode}|${c.act}`;
+    if (!this.editing && c.show) this.useSet(c.mode === 'plane' || c.mode === 'povjet' ? 'jet' : c.mode === 'foot' ? 'foot' : 'ride');
+    const key = `${this.touch}|${this.editing}|${this.set}|${c.show}|${c.back}|${c.mode}|${c.act}|${c.special}|${c.charged}`;
     if (key === this.contextKey) return;
     this.contextKey = key;
     this.running = c.show;
@@ -228,18 +265,20 @@ export class Controls {
     else if (this.pads.boost.classList.contains('down')) this.input.setTouch('boost', true);
     const pov = c.mode === 'pov' || c.mode === 'povjet';
     const hide: Partial<Record<TouchId, boolean>> = this.editing
-      ? {}
+      ? Object.fromEntries(NOT_ON_JET.map((id) => [id, this.set === 'jet']))
       : {
           jump: c.mode === 'plane' || c.mode === 'povjet',
           zoom: pov,
           boost: c.mode === 'plane' || pov,
           action: c.mode === 'plane' || pov,
           aim: pov,
-          special: pov,
         };
     for (const id of Object.keys(this.pads) as TouchId[]) this.pads[id].hidden = !!hide[id];
-    this.pads.boost.textContent = c.mode === 'ride' ? 'BOOST' : 'RUN';
+    this.pads.boost.textContent = (this.editing ? this.set === 'ride' : c.mode === 'ride') ? 'BOOST' : 'RUN';
     this.pads.action.classList.toggle('ready', c.act && !this.editing);
+    this.pads.special.textContent = c.special;
+    this.pads.special.classList.toggle('ready', c.charged && !this.editing);
+    this.pads.special.classList.toggle('dim', !c.charged && !this.editing);
   }
 
   // True when a visible button lies over this spot, in page pixels
@@ -304,7 +343,6 @@ export class Controls {
         return;
       }
       if (id === 'stick') steer(e);
-      else if (id === 'pause') this.onPause?.();
       else if (id === 'zoom') this.input.tap('KeyZ');
       else {
         el.classList.add('down');
@@ -346,6 +384,24 @@ export class Controls {
     else this.editKeys();
   }
 
+  // One button per control set: on foot, on a vehicle, in the jet
+  private tabs(changed: () => void): HTMLElement {
+    const row = document.createElement('div');
+    row.className = 'set-tabs';
+    const buttons = SETS.map(({ id, label }) =>
+      this.button(label, () => {
+        this.useSet(id);
+        this.contextKey = '';
+        mark();
+        changed();
+      })
+    );
+    const mark = () => buttons.forEach((b, i) => b.classList.toggle('picked', SETS[i].id === this.set));
+    mark();
+    row.append(...buttons);
+    return row;
+  }
+
   private button(label: string, act: () => void): HTMLButtonElement {
     const b = document.createElement('button');
     b.type = 'button';
@@ -378,17 +434,18 @@ export class Controls {
     const note = document.createElement('p');
     note.textContent = 'DRAG A BUTTON TO MOVE IT. TAP ONE, THEN CHANGE ITS SIZE.';
     this.toolbar.append(
+      this.tabs(() => this.select('light')),
       note,
       this.button('SIZE -', () => resize(0.9)),
       this.button('SIZE +', () => resize(1.1)),
       this.button('FADE -', () => fade(-0.1)),
       this.button('FADE +', () => fade(0.1)),
       this.button('LEFT/RIGHT HAND', () => {
-        for (const id of Object.keys(this.layout) as TouchId[]) if (id !== 'pause' && id !== 'zoom') this.layout[id].x = 1 - this.layout[id].x;
+        for (const id of Object.keys(this.layout) as TouchId[]) if (id !== 'zoom') this.layout[id].x = 1 - this.layout[id].x;
         this.place();
       }),
       this.button('RESET', () => {
-        this.layout = defaultLayout();
+        this.layouts[this.set] = defaultLayout(this.set);
         this.alpha = 0.75;
         this.place();
       }),
@@ -400,7 +457,7 @@ export class Controls {
   }
 
   private closeTouchEditor(): void {
-    write(LAYOUT_STORE, { layout: this.layout, alpha: this.alpha });
+    write(LAYOUT_STORE, { layouts: this.layouts, alpha: this.alpha });
     this.toolbar?.remove();
     this.toolbar = null;
     this.root.classList.remove('edit');
@@ -432,7 +489,7 @@ export class Controls {
     const draw = (message = 'Click an action, then press its new key. One-player mode only.') => {
       hint.textContent = message;
       grid.replaceChildren(
-        ...KEY_ACTIONS.map(([label, code]) => {
+        ...KEY_ACTIONS.filter(([, code]) => this.set !== 'jet' || !NO_JET_KEYS.includes(code)).map(([label, code]) => {
           const b = this.button('', () => {
             waiting = code;
             draw(`Press the new key for ${label} (Esc cancels)`);
@@ -472,7 +529,7 @@ export class Controls {
     const close = () => {
       window.removeEventListener('keydown', onKey, true);
       this.applyBindings();
-      write(KEY_STORE, this.bindings);
+      write(KEY_STORE, this.allBindings);
       panel.remove();
       this.panel = null;
       this.editing = false;
@@ -490,7 +547,16 @@ export class Controls {
       }),
       this.button('SAVE', close)
     );
-    panel.append(title, hint, grid, row);
+    panel.append(
+      title,
+      this.tabs(() => {
+        waiting = '';
+        draw();
+      }),
+      hint,
+      grid,
+      row
+    );
     draw();
     this.panel = panel;
     this.root.parentElement?.append(panel);

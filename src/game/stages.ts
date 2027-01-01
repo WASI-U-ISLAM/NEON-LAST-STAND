@@ -12,7 +12,7 @@ export const FIGHTERS: FighterProfile[] = [
     speed: 225,
     power: 16,
     defense: 2,
-    specialName: 'HYPER DISC NOVA',
+    specialName: 'SPINE BLADE',
   },
   {
     id: 'nova',

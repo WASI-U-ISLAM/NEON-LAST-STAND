@@ -1,6 +1,7 @@
 import { drawRoadSurface, drawScenery } from './scenery';
 import { Enemy, Pickup, Player, Projectile, Realm, StageConfig, StageMode } from './types';
 import { halo } from './paint';
+import { drawSpecial, SPECIAL_TIME } from './specials';
 import { Action, drawFigure, FighterLook, glowLine, handOf, poseFor, drawTurningFigure, StrikeFrame, strikeFrame } from './characters';
 import { drawBike, drawFighterJet, drawSportsCar, groundGlow, JET_CARRIER, JET_CLAW, Turret } from './vehicles';
 
@@ -95,6 +96,13 @@ export function drawPlayer(
   }
   paintPlayer(ctx, p, camX, time, mode);
   ctx.restore();
+  if (p.specialTimer <= 0 || p.state === 'ko') return;
+  const reach = mode === 'foot' ? 1 : 1.6;
+  ctx.save();
+  ctx.translate(p.x - camX, p.y - p.z + (mode === 'plane' ? 34 : mode === 'foot' ? 0 : -14));
+  ctx.scale(p.facing * 0.9, 0.9);
+  drawSpecial(ctx, p.profile.id, 1 - p.specialTimer / SPECIAL_TIME, p.gridColor, reach);
+  ctx.restore();
 }
 
 function paintPlayer(ctx: CanvasRenderingContext2D, p: Player, camX: number, time: number, mode: StageMode): void {
@@ -119,14 +127,16 @@ function paintPlayer(ctx: CanvasRenderingContext2D, p: Player, camX: number, tim
   const sy = p.y;
   const drawY = sy - p.z;
 
-  ctx.save();
-  const shadowScale = Math.max(0.45, 1 - (p.z - p.groundZ) / 180);
-  ctx.fillStyle = p.gridColor;
-  ctx.globalAlpha = 0.35 * shadowScale;
-  ctx.beginPath();
-  ctx.ellipse(sx, sy - p.groundZ, 22 * shadowScale, 7 * shadowScale, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  if (p.z - p.groundZ > 2) {
+    const k = Math.max(0.45, 1 - (p.z - p.groundZ) / 180);
+    ctx.save();
+    ctx.fillStyle = p.gridColor;
+    ctx.globalAlpha *= 0.35 * k;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy - p.groundZ, 22 * k, 7 * k, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
   ctx.save();
   ctx.translate(sx, drawY);
@@ -143,9 +153,6 @@ function paintPlayer(ctx: CanvasRenderingContext2D, p: Player, camX: number, tim
   if (p.state === 'ko') {
     ctx.translate(30, -8);
     ctx.rotate(-Math.PI / 2);
-  }
-  if (p.state === 'special') {
-    halo(ctx, 0, -46, 62, 74, p.gridColor, 0.75);
   }
 
   const armed = p.weapon === 1 && p.batTimer <= 0;
@@ -173,7 +180,8 @@ function paintPlayer(ctx: CanvasRenderingContext2D, p: Player, camX: number, tim
   const action: Action =
     p.dodgeRollTimer > 0 ? 'tuck' : aiming && !['hurt', 'swing', 'land', 'mount', 'jetpack'].includes(p.state) ? 'aim' : actions[p.state] ?? 'idle';
   const look = playerLook(p);
-  if (p.batTimer > 0) look.held = 'bat';
+  if (p.specialTimer > 0) look.held = 'none';
+  else if (p.batTimer > 0) look.held = 'bat';
   else if ((armed || aiming) && p.state !== 'swing' && p.state !== 'land') look.held = 'gun';
   look.jetpack = p.state === 'jetpack';
   const combo = ['attack1', 'attack2', 'attack3'].indexOf(p.state);
@@ -183,7 +191,8 @@ function paintPlayer(ctx: CanvasRenderingContext2D, p: Player, camX: number, tim
     playerTag(ctx, p, sx, drawY - 82);
     return;
   }
-  const pose = poseFor(action, p.animTime, look.held === 'gun', p.costumeStyle);
+  const swung = p.specialTimer < SPECIAL_TIME * 0.66;
+  const pose = poseFor(action === 'surge' && p.profile.id !== 'kira' ? (swung ? 'lunge' : 'windup') : action, p.animTime, look.held === 'gun', p.costumeStyle);
   if (action === 'aim' && p.state === 'walk') {
     const run = poseFor('run', p.animTime, true, p.costumeStyle);
     pose.nearLeg = run.nearLeg;
@@ -191,7 +200,7 @@ function paintPlayer(ctx: CanvasRenderingContext2D, p: Player, camX: number, tim
     pose.drop = run.drop;
   }
   drawFigure(ctx, pose, look, (x, y) => {
-    if (p.state !== 'heavy') drawEnergyDisc(ctx, x, y, 7.5, look.glow, p.discStyle, 0);
+    if (p.state !== 'heavy' && p.specialTimer <= 0 && p.discs >= 1) drawEnergyDisc(ctx, x, y, 7.5, look.glow, p.discStyle, 0);
   });
   ctx.restore();
 
@@ -355,6 +364,39 @@ export function drawParked(ctx: CanvasRenderingContext2D, p: Player, x: number, 
   ctx.scale(RIDE_SCALE, RIDE_SCALE);
   if (mode === 'car') drawSportsCar(ctx, { ...paint, style: p.carStyle }, time * 0.02, false, undefined, null, open);
   else drawBike(ctx, { ...paint, style: p.bikeStyle }, null, time * 0.02, false, false);
+  ctx.restore();
+}
+
+// The vehicle shuts down and folds into light. t runs 0..1.
+export function drawClosing(ctx: CanvasRenderingContext2D, p: Player, x: number, y: number, t: number, time: number, mode: StageMode): void {
+  const paint = { paint: p.gridColor, accent: p.profile.accent, hit: false };
+  const k = Math.max(0, Math.min(1, (t - 0.22) / 0.6));
+  const edge = 118 - 236 * k * k * (3 - 2 * k);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(RIDE_SCALE, RIDE_SCALE);
+  if (t < 0.9) {
+    const draw = () =>
+      mode === 'car'
+        ? drawSportsCar(ctx, { ...paint, style: p.carStyle }, time, false, undefined, null, Math.max(0, 1 - t / 0.22))
+        : drawBike(ctx, { ...paint, style: p.bikeStyle }, null, time, false, false);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(-130, -130, edge + 130, 150);
+    ctx.clip();
+    draw();
+    ctx.restore();
+  }
+  if (k > 0 && k < 1) {
+    glowLine(ctx, [[edge, -74], [edge, 4]], p.gridColor, 4);
+    ctx.fillStyle = p.gridColor;
+    for (let i = 0; i < 12; i++) {
+      const fly = (time * 2.2 + i * 0.173) % 1;
+      ctx.globalAlpha = 1 - fly;
+      const size = 7 - fly * 4;
+      ctx.fillRect(edge + 8 + fly * 46, -6 - ((i * 29) % 62) - fly * 26, size, size);
+    }
+  }
   ctx.restore();
 }
 
@@ -582,7 +624,7 @@ export function drawEnemy(
   const sy = e.y;
   const drawY = sy - e.z;
 
-  if (mode !== 'plane') {
+  if (mode !== 'plane' && e.z - e.groundZ > 3) {
     ctx.save();
     ctx.fillStyle = e.color;
     const k = shrink(Math.max(0, e.z - e.groundZ), mode === 'foot' ? 180 : 420) * e.scale;

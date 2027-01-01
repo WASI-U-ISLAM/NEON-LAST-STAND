@@ -89,7 +89,7 @@ body {
   justify-content: center;
   border: 2px solid var(--c);
   border-radius: 50%;
-  background: rgba(8, 13, 32, 0.6);
+  background: rgba(8, 13, 32, 0.3);
   color: #fff;
   font-weight: 900;
   font-size: calc(var(--size) * 0.2);
@@ -102,6 +102,10 @@ body {
 .pad.on {
   background: var(--c);
   color: #04060f;
+}
+
+.pad.dim {
+  opacity: 0.5;
 }
 
 .pad.ready {
@@ -141,13 +145,25 @@ body {
 
 .touch-tools {
   position: absolute;
-  top: 34%;
-  left: 24%;
-  width: 40%;
+  top: 12%;
+  left: 22%;
+  width: 42%;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   justify-content: center;
+}
+
+.set-tabs {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  width: 100%;
+}
+
+.set-tabs button.picked {
+  background: #00f5ff;
+  color: #05070f;
 }
 
 .touch-tools p,
@@ -171,7 +187,7 @@ body {
   cursor: pointer;
 }
 
-.touch-tools button:last-child,
+.touch-tools > button:last-child,
 .key-row button:last-child,
 .name button {
   border-color: #ffe600;

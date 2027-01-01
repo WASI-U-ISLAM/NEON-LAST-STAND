@@ -12,7 +12,7 @@ export interface VehicleLook {
   accent: string; // #rrggbb
   style: number;
   hit: boolean;
-  airborne?: boolean; // its shadow is then drawn on the road instead
+  airborne?: boolean;
 }
 
 export const WHEEL_R = 26;
@@ -295,7 +295,6 @@ export function drawSportsCar(ctx: CanvasRenderingContext2D, look: VehicleLook, 
   const accent = hit ? '#ffffff' : look.accent;
   const dark = hit ? '#ffffff' : '#0c111c';
   ctx.save();
-  if (!look.airborne) groundGlow(ctx, 98, glow);
   thruster(ctx, c.cage ? -74 : -94, c.cage ? -36 : -24, (boost ? 74 : 26) + Math.sin(time * 50) * 6, boost ? 8 : 5, boost ? '#ff9500' : glow);
   if (turret) drawTurret(ctx, TURRET_MOUNT.car, turret, glow);
   if (c.spoiler) panel(ctx, c.spoiler, dark);
@@ -383,7 +382,6 @@ export function drawBike(
   const accent = hit ? '#ffffff' : look.accent;
   const steel = hit ? '#ffffff' : '#51607f';
   ctx.save();
-  if (!look.airborne) groundGlow(ctx, 76, glow);
   thruster(ctx, style === 3 ? -86 : -66, style === 3 ? -15 : -28, (boost ? 62 : 20) + Math.sin(time * 50) * 5, boost ? 7 : 4, boost ? '#ff9500' : glow);
   if (turret) drawTurret(ctx, TURRET_MOUNT.bike, turret, glow);
   hublessWheel(ctx, -46, glow, time, hit);
