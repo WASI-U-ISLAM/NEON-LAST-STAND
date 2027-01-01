@@ -180,6 +180,7 @@ export interface Enemy {
   moving?: boolean;
   leap?: { dir: 1 | -1; from: number; to: number; at: number; pit: boolean }; // jumping a broken road, in road space
   enraged?: boolean;
+  burn?: number; // seconds until a light trail hurts it again
   layers?: number; // boss life bars left, including the current one
   armorTimer?: number; // untouchable while a new layer powers up
   taunt?: boolean; // showing off in a cutscene

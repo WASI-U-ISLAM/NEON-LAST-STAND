@@ -486,6 +486,90 @@ function placeVehicle(ctx: CanvasRenderingContext2D, p: Player, camX: number, cy
 
 export const LANDING_TIME = 0.42;
 
+export interface TrailPoint {
+  x: number;
+  y: number;
+  z: number;
+  t: number; // seconds left
+  cut: boolean; // a new trail starts here
+  air: boolean; // laid in a jump: a beam, not a wall
+}
+export const TRAIL_TIME = 2.6;
+
+// The straight wall of light a boosting machine leaves behind
+export function drawTrail(ctx: CanvasRenderingContext2D, points: TrailPoint[], head: { x: number; y: number; z: number; air: boolean } | null, camX: number, viewW: number, color: string, time: number, flying: boolean): void {
+  if (!points.length) return;
+  const tall = flying ? 9 : 40;
+  const all = head ? [...points, { ...head, t: TRAIL_TIME, cut: false }] : points;
+  const at = (p: { x: number; y: number; z: number }, h: number): [number, number] => [p.x - camX, p.y - p.z - h];
+  ctx.save();
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'round';
+  for (let from = 0; from < all.length - 1; ) {
+    // Short runs of the same strength are drawn in one go
+    let to = from + 1;
+    while (to < all.length - 1 && to - from < 6 && !all[to].cut && all[to].air === all[from + 1].air) to++;
+    if (all[to].cut) to--;
+    if (to <= from) {
+      from++;
+      continue;
+    }
+    const run = all.slice(from, to + 1);
+    from = to;
+    if (run.every((p) => p.x < camX - 40) || run.every((p) => p.x > camX + viewW + 40)) continue;
+    const k = Math.min(1, run[0].t / 0.7);
+    const trace = (h: number): void => {
+      ctx.beginPath();
+      run.forEach((p, i) => (i ? ctx.lineTo(...at(p, h)) : ctx.moveTo(...at(p, h))));
+    };
+    if (flying || run[1].air) {
+      for (const [w, c, a] of [[30, color, 0.16], [17, color, 0.5], [9, color, 1], [3.6, '#ffffff', 1]] as const) {
+        ctx.globalAlpha = a * k;
+        ctx.strokeStyle = c;
+        ctx.lineWidth = w * (0.5 + 0.5 * k);
+        trace(flying ? -3 : tall * 0.5);
+        ctx.stroke();
+      }
+      continue;
+    }
+    ctx.globalAlpha = 0.2 * k;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 15;
+    trace(0);
+    ctx.stroke();
+    const h = tall * (0.35 + 0.65 * k);
+    ctx.beginPath();
+    run.forEach((p, i) => (i ? ctx.lineTo(...at(p, h)) : ctx.moveTo(...at(p, h))));
+    for (let i = run.length - 1; i >= 0; i--) ctx.lineTo(...at(run[i], 2));
+    ctx.closePath();
+    ctx.globalAlpha = 0.62 * k;
+    ctx.fillStyle = color;
+    ctx.fill();
+    for (const [y, w, c, a] of [[h, 8, color, 0.35], [h, 3.4, '#ffffff', 0.95], [h * 0.5, 9, '#ffffff', 0.28], [3, 3, color, 1]] as const) {
+      ctx.globalAlpha = a * k;
+      ctx.strokeStyle = c;
+      ctx.lineWidth = w;
+      trace(y);
+      ctx.stroke();
+    }
+  }
+  if (head) {
+    const last = points[points.length - 1];
+    const dir = Math.sign(head.x - last.x) || 1;
+    const [x, y] = at(head, flying ? -3 : tall * 0.5);
+    for (let i = 0; i < 7; i++) {
+      const q = (time * 5 + i / 7) % 1;
+      const r = (flying ? 13 : 23) * (1 - q * 0.7);
+      ctx.globalAlpha = 0.5 * (1 - q);
+      ctx.fillStyle = i % 2 ? '#ffffff' : color;
+      ctx.beginPath();
+      ctx.ellipse(x - dir * q * 130, y + Math.sin(i * 2.3 + time * 31) * 5, r * 1.9, r * 0.7, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 // Light ribbon a vehicle leaves behind in the air
 export function drawRibbon(ctx: CanvasRenderingContext2D, points: { x: number; y: number }[], camX: number, color: string): void {
   if (points.length < 3) return;
@@ -577,7 +661,8 @@ function drawPlayerPlane(ctx: CanvasRenderingContext2D, p: Player, camX: number,
     ctx,
     { paint: p.gridColor, accent: p.profile.accent, style: p.planeStyle, hit: p.flashTimer > 0 },
     roll,
-    time
+    time,
+    { boost: p.boosting }
   );
   ctx.restore();
   playerTag(ctx, p, sx, sy - 34);

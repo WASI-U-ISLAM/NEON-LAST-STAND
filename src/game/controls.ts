@@ -44,7 +44,7 @@ const SETS: { id: ControlSet; label: string }[] = [
 ];
 const copy = (l: Layout): Layout => JSON.parse(JSON.stringify(l)) as Layout;
 const defaultLayout = (): Layout => copy(BASE);
-const NOT_ON_JET: TouchId[] = ['jump', 'boost', 'action'];
+const NOT_ON_JET: TouchId[] = ['jump', 'action'];
 // Phones fill this box; on tablets the buttons stay this size, near the thumbs
 const REACH = { w: 1180, h: 560 };
 const LABELS: Record<TouchId, string> = {
@@ -64,7 +64,7 @@ const KEY_ACTIONS: [string, string][] = [
   ['JUMP', 'Space'], ['RUN / BOOST', 'ShiftLeft'], ['DODGE / FLIP', 'ControlLeft'], ['ROPE / VEHICLE', 'KeyG'],
   ['SWITCH WEAPON', 'KeyQ'], ['NEXT TARGET', 'KeyE'], ['POV VIEW', 'KeyV'], ['ZOOM IN / OUT', 'KeyZ'],
 ];
-const NO_JET_KEYS = ['Space', 'ShiftLeft', 'KeyG'];
+const NO_JET_KEYS = ['Space', 'KeyG'];
 const RESERVED = ['Escape', 'Enter', 'KeyP', 'KeyF', 'KeyM', 'KeyT', 'Tab', 'F5', 'F11', 'F12', 'MetaLeft', 'MetaRight'];
 
 const keyLabel = (code: string): string =>
@@ -275,12 +275,12 @@ export class Controls {
       : {
           jump: c.mode === 'plane' || c.mode === 'povjet',
           zoom: pov,
-          boost: c.mode === 'plane' || pov,
+          boost: pov,
           action: c.mode === 'plane' || pov,
           aim: pov,
         };
     for (const id of Object.keys(this.pads) as TouchId[]) this.pads[id].hidden = !!hide[id];
-    this.pads.boost.textContent = (this.editing ? this.set === 'ride' : c.mode === 'ride') ? 'BOOST' : 'RUN';
+    this.pads.boost.textContent = (this.editing ? this.set !== 'foot' : c.mode !== 'foot') ? 'BOOST' : 'RUN';
     this.pads.action.classList.toggle('ready', c.act && !this.editing);
     this.pads.special.textContent = c.special;
     this.pads.special.classList.toggle('ready', c.charged && !this.editing);

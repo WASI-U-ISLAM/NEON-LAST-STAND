@@ -717,7 +717,7 @@ export function buildPatrols(stage: StageConfig, challenges: RoadChallenge[], po
     const a = challenges[i - 1].x + challenges[i - 1].half;
     const b = challenges[i].x - challenges[i].half;
     const x = a + (b - a) * 0.42;
-    if (b - a < 1500 || x - (spots[spots.length - 1] ?? 0) < 5200) continue;
+    if (b - a < 1500 || x - (spots[spots.length - 1] ?? 0) < 3800) continue;
     if (portals.some((p) => Math.abs(p.x - x) < 1000)) continue;
     if ((stage.ambushes ?? []).some((m) => x > m.at * finish - 3200 && x < m.at * finish + AMBUSH_CLEAR)) continue;
     spots.push(x);

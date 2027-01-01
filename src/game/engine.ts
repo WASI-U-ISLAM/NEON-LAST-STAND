@@ -48,6 +48,9 @@ import {
   drawStageBackground,
   playerLook,
   drawRibbon,
+  drawTrail,
+  TRAIL_TIME,
+  TrailPoint,
   drawRope,
   LANDING_TIME,
   RIDE_SCALE,
@@ -123,6 +126,8 @@ interface Flight {
 }
 const ON_SCREEN = [4, 5, 6];
 const ATTACKERS = [2, 2, 3];
+const ROUNDS = [2, 2, 3]; // how many groups come in one fight
+const FIST = 0.46; // share of the full strength a punch or kick lands with
 const ZOOM = 1.3;
 
 interface Swing {
@@ -166,6 +171,11 @@ export class LastStandGame {
   private renderScale = 2;
   private viewW = 1280;
   private ribbons: { x: number; y: number }[][] = [[], []];
+  private trails: TrailPoint[][] = [[], []];
+  private trailTold = false;
+  private trailOn = [false, false];
+  private round = 0;
+  private showRanks = false;
   private rings: { x: number; y: number; t: number; color: string; size: number }[] = [];
   private povFrom: number[] = [0, 0];
   private page = { left: 0, top: 0, unit: 1 };
@@ -674,6 +684,7 @@ export class LastStandGame {
     this.particles = [];
     this.floaters = [];
     this.ribbons = [[], []];
+    this.trails = [[], []];
     this.rings = [];
     this.bossBannerTimer = 0;
 
@@ -868,7 +879,8 @@ export class LastStandGame {
       soundEngine.playMusic('title');
     };
     const saves = this.saved.saves;
-    if (!saves.length) return [{ label: 'PLAY', run: fresh }];
+    const ranks = { label: 'TOP RANK', run: () => void (this.showRanks = true) };
+    if (!saves.length) return [{ label: 'PLAY', run: fresh }, ranks];
     return [
       ...saves.map((save) => ({
         label: `CONTINUE: ${save.name}`,
@@ -879,13 +891,21 @@ export class LastStandGame {
         },
       })),
       { label: 'NEW GAME', run: fresh },
+      ranks,
     ];
   }
 
   private updateTitle(): void {
+    if (this.showRanks) {
+      if (this.input.anyConfirmPressed() || this.input.wasPressed('Escape')) {
+        this.showRanks = false;
+        soundEngine.playSfx('menuMove');
+      }
+      return;
+    }
     const options = this.titleOptions();
     this.titleOption = Math.min(this.titleOption, options.length - 1);
-    const step = Number(this.input.wasPressed('ArrowDown') || this.input.wasPressed('KeyS')) - Number(this.input.wasPressed('ArrowUp') || this.input.wasPressed('KeyW'));
+    const step = Number(['ArrowDown', 'KeyS', 'ArrowRight', 'KeyD'].some((k) => this.input.wasPressed(k))) - Number(['ArrowUp', 'KeyW', 'ArrowLeft', 'KeyA'].some((k) => this.input.wasPressed(k)));
     if (step && options.length > 1) {
       this.titleOption = (this.titleOption + step + options.length) % options.length;
       soundEngine.playSfx('menuMove');
@@ -1296,13 +1316,14 @@ export class LastStandGame {
       if (p.riding) this.trackJump(p, dt);
       else if (stage.mode !== 'plane') this.trackLeap(p, dt);
       this.trackAir(p, dt);
+      this.layTrail(p, dt);
       this.updateTurret(p, dt);
       this.updateSpecial(p, dt);
     }
     for (const v of this.closing) v.t += dt / CLOSING;
     this.closing = this.closing.filter((v) => v.t < 1);
 
-    if (stage.mode === 'plane') for (const p of this.players) this.meetSkyBlocks(p, dt);
+    if (stage.mode === 'plane') for (const p of this.players) this.meetSkyBlocks(p);
 
     this.sendReserve(dt, stage);
     this.queueEnemies(dt);
@@ -1342,7 +1363,8 @@ export class LastStandGame {
       }
     }
 
-    if (this.waveSpawned && !this.waveCleared && this.enemies.length === 0 && this.reserve.length === 0) {
+    if (this.waveSpawned && !this.waveCleared && this.enemies.length === 0 && this.reserve.length === 0 && activeWave && this.round < this.roundsOf(activeWave)) this.nextRound(activeWave);
+    else if (this.waveSpawned && !this.waveCleared && this.enemies.length === 0 && this.reserve.length === 0) {
       this.waveCleared = true;
       const hero = this.players.find((p) => p.hp > 0);
       if (hero && !this.waveHurt) this.award(hero, 800, 'PERFECT WAVE');
@@ -1481,6 +1503,48 @@ export class LastStandGame {
     } else if (line.length) line.splice(0, 2);
   }
 
+  private trailHead(p: Player): { x: number; y: number; z: number; air: boolean } {
+    return { x: p.x - p.facing * 34, y: p.y, z: this.currentStage().mode === 'plane' ? 0 : p.z, air: p.z > p.groundZ + 6 };
+  }
+
+  private layTrail(p: Player, dt: number): void {
+    const line = this.trails[p.slot];
+    for (const q of line) q.t -= dt;
+    while (line.length && line[0].t <= 0) line.shift();
+    const flying = this.currentStage().mode === 'plane';
+    const on = p.boosting && (flying || p.riding) && !['ko', 'fall'].includes(p.state);
+    if (on) {
+      const head = this.trailHead(p);
+      const last = line[line.length - 1];
+      const fresh = !last || !this.trailOn[p.slot];
+      if (fresh || Math.hypot(head.x - last.x, head.y - last.y, head.z - last.z) > 15) line.push({ ...head, t: TRAIL_TIME, cut: fresh });
+      if (fresh && !this.trailTold) {
+        this.trailTold = true;
+        this.addFloater(p.x, p.y, p.z + 110, 'YOUR TRAIL BURNS ENEMIES!', p.gridColor, 1.3);
+      }
+    }
+    this.trailOn[p.slot] = on;
+    if (line.length < 2) return;
+    for (const e of this.enemies) {
+      if (e.burn) e.burn = Math.max(0, e.burn - dt);
+      if (e.hp <= 0 || e.state === 'dead' || e.state === 'falling' || e.burn) continue;
+      const wide = e.isBoss ? 70 : 24;
+      const deep = e.isBoss ? 60 : flying ? 30 : 24;
+      const hit = line.some((q, i) => {
+        const a = line[i - 1];
+        if (!a || q.cut) return false;
+        if (e.x < Math.min(a.x, q.x) - wide || e.x > Math.max(a.x, q.x) + wide) return false;
+        if (e.y < Math.min(a.y, q.y) - deep || e.y > Math.max(a.y, q.y) + deep) return false;
+        return flying || Math.abs(e.z - q.z) < 62;
+      });
+      if (!hit) continue;
+      e.burn = 0.5;
+      this.spawnBurst(e.x, e.y, flying ? 0 : e.z + 30, p.gridColor, 20);
+      if (!e.isBoss) this.addFloater(e.x, e.y, (flying ? 0 : e.z) + 96, 'TRAIL KILL!', p.gridColor, 1.1);
+      this.damageEnemy(e, e.isBoss ? e.maxHp * 0.05 : e.hp * 1.5, 0, p, !e.isBoss);
+    }
+  }
+
   private addRing(p: Player, size: number): void {
     this.rings.push({ x: p.x, y: p.y - p.groundZ, t: 0, color: p.gridColor, size });
   }
@@ -1551,6 +1615,7 @@ export class LastStandGame {
     this.povPrompt = null;
     this.enemies = [];
     this.projectiles = [];
+    this.trails = [[], []];
     this.shakeTimer = 0;
     soundEngine.playSfx('menuConfirm');
   }
@@ -1684,7 +1749,7 @@ export class LastStandGame {
     if (!player || player.state === 'swing' || player.state === 'jetpack') return;
     if (this.patrols.length && this.toRoad(player.x, player.y) > this.patrols[0]) {
       this.patrols.shift();
-      this.patrolLeft = [4, 5, 7][this.difficulty] + (this.twoPlayer ? 1 : 0);
+      this.patrolLeft = [6, 8, 10][this.difficulty] + (this.twoPlayer ? 1 : 0);
       this.raceEnemyTimer = 0;
       this.bossBannerText = 'PATROL AHEAD';
       this.bossBannerTimer = 1.6;
@@ -1693,7 +1758,7 @@ export class LastStandGame {
     }
     this.raceEnemyTimer -= dt;
     if (this.patrolLeft <= 0 || this.raceEnemyTimer > 0) return;
-    if (this.enemies.filter((e) => e.hp > 0).length >= [3, 4, 5][this.difficulty]) return;
+    if (this.enemies.filter((e) => e.hp > 0).length >= [4, 5, 6][this.difficulty]) return;
     const kind: EnemyKind = this.raceEnemyCount % 2 === 0 ? 'cyber_ninja' : 'roller_bot';
     const ahead = this.patrolLeft % 3 !== 0;
     const x = player.x + (ahead ? 470 : -380);
@@ -2400,6 +2465,7 @@ export class LastStandGame {
     this.waveSpawned = true;
     this.waveCleared = false;
     this.waveHurt = false;
+    this.round = 1;
 
     if (wave.view === 'pov') {
       this.povPrompt = { kills: wave.povKills ?? 8, wave: true };
@@ -2412,22 +2478,7 @@ export class LastStandGame {
       Math.min(stage.length - this.viewW * 0.5, lockX)
     );
 
-    const createWaveEnemy = (kind: EnemyKind, x: number, y: number): Enemy => {
-      const enemy = this.createEnemy(kind, x, y);
-      const hole = stage.mode === 'plane' ? undefined : gapAt(this.roadChallenges, this.toRoad(x, y));
-      if (hole) enemy.x = this.fromRoad(hole.x + (this.toRoad(waveCenter, y) < hole.x ? -1 : 1) * (hole.half + 30), y);
-      if (enemy.isBoss) {
-        enemy.aiPhase = Math.floor(Math.random() * 3);
-      } else if (
-        kind !== 'drone' &&
-        kind !== 'sky_jet' &&
-        kind !== 'sky_turret'
-      ) {
-        const role = Math.random();
-        enemy.tactic = role < 0.46 ? 'rush' : role < 0.78 ? 'flank' : 'wait';
-      }
-      return enemy;
-    };
+    const createWaveEnemy = (kind: EnemyKind, x: number, y: number): Enemy => this.waveEnemy(kind, x, y, waveCenter);
 
     for (const sp of wave.spawns) {
       this.enemies.push(createWaveEnemy(sp.kind, waveCenter + sp.offsetX, sp.y));
@@ -2473,22 +2524,64 @@ export class LastStandGame {
     this.screen = 'encounter';
   }
 
-  private meetSkyBlocks(p: Player, dt: number): void {
+  private waveEnemy(kind: EnemyKind, x: number, y: number, waveCenter: number): Enemy {
+    const stage = this.currentStage();
+    const enemy = this.createEnemy(kind, x, y);
+    const hole = stage.mode === 'plane' ? undefined : gapAt(this.roadChallenges, this.toRoad(x, y));
+    if (hole) enemy.x = this.fromRoad(hole.x + (this.toRoad(waveCenter, y) < hole.x ? -1 : 1) * (hole.half + 30), y);
+    if (enemy.isBoss) {
+      enemy.aiPhase = Math.floor(Math.random() * 3);
+    } else if (
+      kind !== 'drone' &&
+      kind !== 'sky_jet' &&
+      kind !== 'sky_turret'
+    ) {
+      const role = Math.random();
+      enemy.tactic = role < 0.46 ? 'rush' : role < 0.78 ? 'flank' : 'wait';
+    }
+    return enemy;
+  }
+
+  private roundsOf(wave: { isBossWave?: boolean; view?: string }): number {
+    return wave.isBossWave || wave.view === 'pov' ? 1 : ROUNDS[this.difficulty];
+  }
+
+  // The next group of the same fight comes in from both ends
+  private nextRound(wave: StageConfig['waves'][number]): void {
+    this.round++;
+    const flying = this.currentStage().mode === 'plane';
+    const kinds = wave.spawns.map((sp) => sp.kind);
+    const count = wave.spawns.length + [1, 3, 4][this.difficulty] + (this.twoPlayer ? 2 : 0);
+    for (let i = 0; i < count; i++) {
+      const y = flying ? 120 + Math.random() * 280 : Y_MIN + 20 + Math.random() * (Y_MAX - Y_MIN - 40);
+      this.reserve.push(this.waveEnemy(kinds[(i + this.round) % kinds.length], this.camX + this.viewW / 2, y, this.camX + this.viewW / 2));
+    }
+    this.reserveTimer = 1.5;
+    this.bossBannerText = `WAVE ${this.round} OF ${this.roundsOf(wave)}`;
+    this.bossBannerTimer = 1.6;
+    this.bannerIsHint = false;
+    const hero = this.players.find((p) => p.hp > 0);
+    if (hero) this.spawnPickup('ramen', this.camX + this.viewW * 0.5, hero.y);
+    soundEngine.playSfx('bossWarn');
+  }
+
+  private meetSkyBlocks(p: Player): void {
     if (p.state === 'ko') return;
     for (const b of this.skyBlocks) {
-      if (Math.abs(b.x - p.x) > b.half + 42) continue;
+      if (b.half === 0 || Math.abs(b.x - p.x) > b.half + 36) continue;
       const [top, bottom] = blockSpan(b, this.worldTime);
-      if (p.y + 15 < top || p.y - 15 > bottom) continue;
-      const side = p.x < b.x ? -1 : 1;
-      const edge = Math.min(Math.abs(p.y + 15 - top), Math.abs(p.y - 15 - bottom));
-      if (edge < 16) p.y += (Math.abs(p.y + 15 - top) < Math.abs(p.y - 15 - bottom) ? -1 : 1) * 260 * dt;
-      else p.x = b.x + side * (b.half + 44);
-      if (p.invulnTimer > 0 && p.dodgeRollTimer <= 0) continue;
-      p.invulnTimer = 0;
-      this.damagePlayer(p, 11, side * 190);
+      if (p.y + 9 < top || p.y - 9 > bottom) continue;
+      b.half = 0;
+      for (const at of [0.2, 0.5, 0.8]) {
+        this.spawnBurst(b.x, top + (bottom - top) * at, 0, '#ff5a3c', 9);
+        this.spawnBurst(b.x, top + (bottom - top) * at, 0, '#55668c', 9);
+      }
+      this.shakeTimer = 0.2;
+      this.shakeStrength = 7;
       soundEngine.playSfx('heavyHit');
-      this.spawnBurst(p.x, p.y, 0, '#ff5a3c', 20);
+      this.damagePlayer(p, 11, p.vx);
     }
+    if (this.skyBlocks.some((b) => b.half === 0)) this.skyBlocks = this.skyBlocks.filter((b) => b.half > 0);
   }
 
   private sendReserve(dt: number, stage: StageConfig): void {
@@ -3004,11 +3097,11 @@ export class LastStandGame {
     }
     if (inp.aimPressed) this.cycleAim(p);
     p.hurry = inp.boost;
-    if (racing) {
+    if (racing || mode === 'plane') {
       if (p.boost <= 0) p.boostSpent = true;
       else if (p.boost > 25) p.boostSpent = false;
       p.boosting = inp.boost && !p.boostSpent && p.state !== 'hurt';
-      p.boost = Math.max(0, Math.min(100, p.boost + (p.boosting ? -26 : 4) * dt));
+      p.boost = Math.max(0, Math.min(100, p.boost + (p.boosting ? -26 : mode === 'plane' ? 11 : 5) * dt));
     } else {
       p.boosting = false;
     }
@@ -3152,7 +3245,9 @@ export class LastStandGame {
       mode === 'cycle' ? 0.78 : mode === 'car' ? 1.55 : mode === 'plane' ? 1.28 : 1.32;
     const moveSpeed = (p.profile.speed + p.spdBonus) * speedMult * (p.sprinting ? 1.55 : p.hurry && mode === 'foot' ? 1.2 : 1);
     const flipCarry = p.state === 'dodge' ? p.facing * 240 : 0;
-    p.vx = p.fling > 0 ? p.fling + inp.mx * 60 : inp.mx * moveSpeed + flipCarry;
+    const jet = mode === 'plane' && p.boosting;
+    const thrust = jet ? (Math.abs(inp.mx) > 0.1 ? Math.sign(inp.mx) : p.facing) * 2.1 : inp.mx;
+    p.vx = p.fling > 0 ? p.fling + inp.mx * 60 : thrust * moveSpeed + flipCarry;
     p.vy = inp.my * (moveSpeed * (mode === 'plane' ? 0.92 : 0.68));
 
     p.x += p.vx * dt;
@@ -3428,7 +3523,7 @@ export class LastStandGame {
     const reachY = isCycle ? 44 : 36;
     const batBonus = p.batTimer > 0 ? 10 : 0;
 
-    let dmg = p.profile.power + p.strBonus + batBonus;
+    let dmg = p.profile.power + p.strBonus * (isCycle ? 1 : 0.7) + batBonus;
     let knock = 95;
     if (p.state === 'attack2') dmg += 3;
     if (p.state === 'attack3') {
@@ -3438,6 +3533,7 @@ export class LastStandGame {
       dmg += 6;
       knock = 190;
     }
+    const fist = isCycle ? 1 : FIST;
 
     for (const e of this.enemies) {
       if (e.isBoss && e.state === 'evade') continue;
@@ -3450,7 +3546,7 @@ export class LastStandGame {
         const dir = dx >= 0 ? 1 : -1;
         this.damageEnemy(
           e,
-          dmg,
+          e.isBoss ? dmg : dmg * fist,
           dir * knock,
           p,
           p.state === 'attack3'
@@ -4675,11 +4771,13 @@ export class LastStandGame {
     const options = this.titleOptions();
     options.forEach(({ label, note, run }, idx) => {
       const selected = this.titleOption === idx;
-      const bw = 380;
+      const saves = options.length - 2;
+      const pair = idx - saves; // the last two share a row
+      const bw = pair < 0 ? 440 : 214;
       const bh = 50;
-      const mid = W / 2 - (this.saved.scores.length ? 205 : 0);
+      const mid = W / 2 + (pair < 0 ? 0 : pair ? 113 : -113);
       const bx = mid - bw / 2;
-      const by = (options.length > 1 ? 218 : 250) + idx * 57;
+      const by = (saves ? 218 : 262) + Math.min(idx, saves) * 57;
 
       ctx.save();
       ctx.fillStyle = selected ? 'rgba(0, 245, 255, 0.2)' : 'rgba(10, 14, 34, 0.8)';
@@ -4711,18 +4809,9 @@ export class LastStandGame {
         },
       });
     });
-    this.renderScores(ctx, W / 2 + 205, 238);
 
     ctx.save();
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#6eff3d';
-    ctx.font = 'bold 14px NeonStand, sans-serif';
-    ctx.fillText(
-      `HIGH SCORE: ${this.saved.highScore.toLocaleString('en-US')}   |   DEFEATED: ${this.saved.totalDefeated}`,
-      W / 2,
-      468
-    );
-
     ctx.fillStyle = '#b4c0ec';
     ctx.font = '13px NeonStand, sans-serif';
     ctx.fillText(
@@ -4741,31 +4830,68 @@ export class LastStandGame {
       ctx.fillText(this.hint('PRESS ENTER OR CLICK TO START', 'TAP TO START'), W / 2, 520);
     }
     ctx.restore();
+    if (this.showRanks) this.renderRanks(ctx);
   }
 
-  private renderScores(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  private renderRanks(ctx: CanvasRenderingContext2D): void {
+    const W = this.viewW;
     const list = this.saved.scores;
-    if (!list.length) return;
+    const close = () => {
+      this.showRanks = false;
+      soundEngine.playSfx('menuMove');
+    };
+    this.clickZones.length = 0;
+    this.clickZones.push({ x: 0, y: 0, w: W, h: H, action: close });
+    const x = W / 2;
     ctx.save();
-    ctx.fillStyle = 'rgba(6, 10, 26, 0.78)';
-    ctx.fillRect(x - 190, y - 20, 380, 44 + list.length * 28);
-    ctx.strokeStyle = '#3a426e';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x - 190, y - 20, 380, 44 + list.length * 28);
+    ctx.fillStyle = 'rgba(3, 5, 15, 0.82)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(6, 10, 26, 0.96)';
+    ctx.strokeStyle = '#00f5ff';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(x - 290, 64, 580, 412, 10);
+    ctx.fill();
+    ctx.stroke();
     ctx.textAlign = 'center';
     ctx.fillStyle = '#00f5ff';
-    ctx.font = 'bold 15px NeonStand, sans-serif';
-    ctx.fillText('HIGH SCORE OF EACH PLAYER', x, y + 2);
+    ctx.font = '900 32px NeonStand, sans-serif';
+    ctx.fillText('TOP RANK', x, 112);
+    ctx.fillStyle = '#b4c0ec';
     ctx.font = 'bold 13px NeonStand, sans-serif';
+    ctx.fillText('BEST SCORE OF EACH PLAYER', x, 136);
+    if (!list.length) {
+      ctx.fillStyle = '#ffe600';
+      ctx.font = 'bold 20px NeonStand, sans-serif';
+      ctx.fillText('NO SCORES YET. PLAY TO GET ON THE LIST!', x, 270, 540);
+    }
     list.forEach((s, i) => {
-      const row = y + 32 + i * 28;
-      ctx.fillStyle = i ? '#cfd8ff' : '#ffe600';
+      const y = 158 + i * 47;
+      const color = ['#ffe600', '#cfe6ff', '#ffb15a'][i] ?? '#8e98c4';
+      ctx.fillStyle = i ? 'rgba(20, 28, 58, 0.8)' : 'rgba(255, 230, 0, 0.13)';
+      ctx.fillRect(x - 266, y, 532, 40);
+      ctx.fillStyle = color;
+      ctx.fillRect(x - 266, y, 4, 40);
       ctx.textAlign = 'left';
-      ctx.fillText(`${i + 1}  ${s.name}`, x - 174, row, 150);
-      ctx.fillText(`SECTOR 0${s.sector}`, x - 10, row);
+      ctx.font = '900 20px NeonStand, sans-serif';
+      ctx.fillText(`${i + 1}`, x - 246, y + 27);
+      ctx.font = 'bold 18px NeonStand, sans-serif';
+      ctx.fillText(s.name, x - 206, y + 26, 196);
+      ctx.fillStyle = '#9aa6d8';
+      ctx.font = 'bold 13px NeonStand, sans-serif';
+      ctx.fillText(`SECTOR 0${s.sector}`, x + 8, y + 25);
       ctx.textAlign = 'right';
-      ctx.fillText(s.score.toLocaleString('en-US'), x + 174, row);
+      ctx.fillStyle = color;
+      ctx.font = '900 19px NeonStand, sans-serif';
+      ctx.fillText(s.score.toLocaleString('en-US'), x + 250, y + 27);
     });
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#6eff3d';
+    ctx.font = 'bold 13px NeonStand, sans-serif';
+    ctx.fillText(`ENEMIES DEFEATED: ${this.saved.totalDefeated}`, x, 416);
+    ctx.fillStyle = '#ffe600';
+    ctx.font = 'bold 15px NeonStand, sans-serif';
+    ctx.fillText(this.hint('PRESS ENTER OR CLICK TO CLOSE', 'TAP TO CLOSE'), x, 452);
     ctx.restore();
   }
 
@@ -5392,6 +5518,10 @@ export class LastStandGame {
     }
     ctx.globalAlpha = 1;
     for (const p of this.players) drawRibbon(ctx, this.ribbons[p.slot], this.camX, p.gridColor);
+    for (const p of this.players) {
+      const head = p.boosting && p.state !== 'ko' && p.state !== 'fall' ? this.trailHead(p) : null;
+      items.push({ y: p.y - 1, fn: () => drawTrail(ctx, this.trails[p.slot], head, this.camX, W, p.gridColor, this.time, stage.mode === 'plane') });
+    }
 
     items.sort((a, b) => a.y - b.y);
     for (const it of items) it.fn();
@@ -5922,14 +6052,14 @@ export class LastStandGame {
         ctx.fillStyle = p.winded ? '#ff3b3b' : p.sprinting ? '#ffffff' : '#6eff3d';
         ctx.fillRect(hx + 204, hy + 63, (72 * p.stamina) / 100, 10);
       }
-      if ((mode === 'cycle' || mode === 'car') && p.riding) {
+      if (mode === 'plane' || ((mode === 'cycle' || mode === 'car') && p.riding)) {
         ctx.fillStyle = '#9aa6d8';
         ctx.fillText('BOOST', hx + 141, hy + 72);
         ctx.fillStyle = '#1b1f3a';
         ctx.fillRect(hx + 192, hy + 63, 84, 10);
         ctx.fillStyle = p.boosting ? '#ffffff' : '#ff9500';
         ctx.fillRect(hx + 192, hy + 63, (84 * p.boost) / 100, 10);
-        if (!this.pov) {
+        if (!this.pov && mode !== 'plane') {
           ctx.fillStyle = 'rgba(7, 10, 26, 0.8)';
           ctx.fillRect(hx, hy + (p.comboHits >= 2 ? 113 : 89), 286, 21);
           ctx.fillStyle = '#ffe600';
