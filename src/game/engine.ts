@@ -1868,7 +1868,7 @@ export class LastStandGame {
         portal.open = Math.max(0, portal.open - dt * 1.6);
         continue;
       }
-      if (busy || lead < portal.x - 760) break;
+      if (busy || lead < portal.x - Math.min(760, this.viewW - this.leadAt - 150)) break; // opens in full view
       if (portal.open === 0) soundEngine.playSfx('special');
       portal.open = Math.min(1, portal.open + dt * 1.5);
       if (plane) {
@@ -5181,7 +5181,7 @@ export class LastStandGame {
   }
 
   private traceWarp(ctx: CanvasRenderingContext2D, x: number, k: number): void {
-    traceRoadPortal(ctx, x, this.camX, 1 + k * k * 9, this.currentStage().mode !== 'plane');
+    traceRoadPortal(ctx, x, this.camX, 1 + k * 2, this.currentStage().mode !== 'plane', 46 + k * k * this.viewW * 1.7);
   }
 
   private renderWorld(ctx: CanvasRenderingContext2D): void {
