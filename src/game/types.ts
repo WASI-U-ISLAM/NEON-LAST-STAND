@@ -98,6 +98,7 @@ export interface Player {
   airTime: number;
   airPeak: number;
   airFlips: number;
+  landing: number; // counts down while the vehicle settles after a jump
   riding: boolean; // race stages: on the vehicle, or still on foot
   stamina: number; // sprint energy on foot, 0..100
   winded: boolean; // ran out: must recover before sprinting again

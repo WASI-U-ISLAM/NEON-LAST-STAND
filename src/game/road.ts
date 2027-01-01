@@ -99,7 +99,8 @@ export function buildPortals(stage: StageConfig, challenges: RoadChallenge[]): P
   return spots.map((x, i) => ({ x, to: i ? 'grid' : 'earth', open: 0, used: false }));
 }
 
-const AMBUSH_CLEAR = 1900;
+export const AMBUSH_TRAVEL = 3600; // road covered during a first-person fight
+const AMBUSH_CLEAR = AMBUSH_TRAVEL + 1000;
 
 const STAIR_HEIGHTS = [18, 30, 62];
 const RAMP_HEIGHT = 46;
@@ -191,7 +192,7 @@ function shuffle<T>(list: T[]): T[] {
   return list;
 }
 
-const SKYWAY_HALF = 1450;
+const SKYWAY_HALF = 1950;
 const BAR_HALF = 20;
 const BLOCK_HALF = 40;
 export const BAR_HEIGHT = 34;
@@ -204,6 +205,13 @@ export function barrierHeight(c: RoadChallenge, y: number): number {
   if (c.kind !== 'blocks') return 0;
   return (c.lanes ?? []).some((l) => y > LANES[l][0] - 6 && y < LANES[l][1] + 6) ? BLOCK_HEIGHT : 0;
 }
+
+// Barriers build themselves up in front of the player: 0 = flat, 1 = full size
+export function riseOf(x: number, lead: number, near = 400, far = 800): number {
+  const t = Math.max(0, Math.min(1, (far - (x - lead)) / (far - near)));
+  const s = t - 1;
+  return t === 0 ? 0 : 1 + 2.4 * s * s * s + 1.4 * s * s;
+}
 const WIDE: RoadChallengeKind[] = ['chasm', 'skyway'];
 
 export interface Hazard {
@@ -211,20 +219,21 @@ export interface Hazard {
   z: number;
 }
 
+const SKY_WALLS = [900, 1680, 2460, 3240];
 export function skywayMines(c: RoadChallenge, time: number): Hazard[] {
-  return Array.from({ length: 6 }, (_, i) => ({
-    x: c.x - c.half + 460 + i * 400,
+  return [500, 1160, 1420, 1940, 2200, 2720, 2980, 3520].map((at, i) => ({
+    x: c.x - c.half + at,
     z: 165 + Math.sin(time * (1 + (i % 2) * 0.35) + i * 2.1 + (c.x % 5)) * 105,
   }));
 }
 export function skywayFuel(c: RoadChallenge): Hazard[] {
-  return [0, 1, 2, 3].map((i) => ({ x: c.x - c.half + 560 + i * 600, z: Math.round(c.x + i) % 2 ? 90 : 235 }));
+  return [700, 1290, 2070, 2850, 3390].map((at, i) => ({ x: c.x - c.half + at, z: Math.round(c.x + i) % 2 ? 90 : 235 }));
 }
 
 export function skywayWalls(c: RoadChallenge): { x: number; from: number; to: number }[] {
-  return [0, 1, 2].map((i) => {
+  return SKY_WALLS.map((at, i) => {
     const low = (Math.round(c.x) + i) % 2 === 0;
-    return { x: c.x - c.half + 860 + i * 800, from: low ? -60 : 190, to: low ? 175 : 430 };
+    return { x: c.x - c.half + at, from: low ? -60 : 190, to: low ? 175 : 430 };
   });
 }
 
@@ -244,7 +253,7 @@ export function buildRoadChallenges(stage: StageConfig, difficulty: number): Roa
       const kinds: RoadChallengeKind[] = mixed.map((kind, i) =>
         (i + shift) % 5 !== 3 ? kind : (i + shift) % 10 === 3 ? 'chasm' : 'skyway'
       );
-      const slots = kinds.map((kind) => (kind === 'skyway' ? 2.1 : kind === 'chasm' ? 1.7 : 1));
+      const slots = kinds.map((kind) => (kind === 'skyway' ? 2.5 : kind === 'chasm' ? 1.7 : 1));
       const unit = (end - start) / slots.reduce((a, b) => a + b, 0);
       let cursor = start;
       return kinds
@@ -279,7 +288,7 @@ export function buildRoadChallenges(stage: StageConfig, difficulty: number): Roa
       items: [] as { kind: RoadChallengeKind; half: number }[],
     }))
     .filter((zone) => zone.end > zone.start);
-  const count = [9, 11, 13][difficulty];
+  const count = [12, 14, 16][difficulty];
   const halves = { keyGate: 14, construction: 170, gap: 52, ramp: 104, chasm: chasmHalf(3), skyway: SKYWAY_HALF, bar: BAR_HALF, blocks: BLOCK_HALF };
   for (const kind of ['chasm', 'skyway', 'keyGate', 'bar', 'blocks', 'construction', 'gap'] as const) {
     const amount =
@@ -288,7 +297,7 @@ export function buildRoadChallenges(stage: StageConfig, difficulty: number): Roa
         : kind === 'skyway'
         ? 2
         : kind === 'bar' || kind === 'blocks'
-        ? 3 + difficulty
+        ? 4 + difficulty
         : Array.from({ length: count }, (_, i) => i % 3).filter(
             (n) => n === { construction: 0, gap: 1, keyGate: 2 }[kind]
           ).length;
@@ -547,7 +556,7 @@ export function buildPatrols(stage: StageConfig, challenges: RoadChallenge[], po
     const x = a + (b - a) * 0.42;
     if (b - a < 1500 || x - (spots[spots.length - 1] ?? 0) < 5200) continue;
     if (portals.some((p) => Math.abs(p.x - x) < 1000)) continue;
-    if ((stage.ambushes ?? []).some((m) => x > m.at * finish - 3200 && x < m.at * finish + 1500)) continue;
+    if ((stage.ambushes ?? []).some((m) => x > m.at * finish - 3200 && x < m.at * finish + AMBUSH_CLEAR)) continue;
     spots.push(x);
   }
   return spots;
@@ -605,7 +614,8 @@ export function drawRoadChallenges(
   camX: number,
   viewW: number,
   realm: Realm,
-  time: number
+  time: number,
+  lead: number
 ): void {
   tone = TONES[realm];
   const mid = camX + viewW / 2;
@@ -620,76 +630,124 @@ export function drawRoadChallenges(
     if (c.kind === 'construction') drawRaisedRoad(ctx, c, stage, camX, viewW);
     else if (c.kind === 'ramp') drawRamp(ctx, c, stage, camX, viewW);
     else if (c.kind === 'gap') drawGap(ctx, c, camX, viewW);
-    else if (c.kind === 'bar') drawBarrier(ctx, c.x - c.half, c.x + c.half, ROAD_TOP + 2, ROAD_BOTTOM, BAR_HEIGHT, '#ffc21a', camX, viewW);
+    else if (c.kind === 'bar') drawBarrier(ctx, c.x - c.half, c.x + c.half, ROAD_TOP + 2, ROAD_BOTTOM, BAR_HEIGHT, riseOf(c.x, lead), '#ffc21a', camX, viewW, time);
     else if (c.kind === 'blocks') continue;
     else if (c.kind === 'skyway') {
       drawGap(ctx, c, camX, viewW);
-      drawSkyway(ctx, c, camX, viewW, time);
+      drawSkyway(ctx, c, camX, viewW, time, lead);
     } else if (c.kind === 'chasm') {
       drawGap(ctx, c, camX, viewW);
       drawAnchors(ctx, c, camX, viewW, time);
     }
     else drawGate(ctx, c, stage, camX, viewW, c.cleared ? 1 : i === nextIndex ? doorProgress : 0);
-
-    if (i !== nextIndex || c.cleared) continue;
-    const label =
-      isRoadEnd(c)
-        ? 'ROAD ENDS HERE'
-        : c.kind === 'gap'
-        ? 'BROKEN GAP // JUMP!'
-        : c.kind === 'ramp'
-        ? 'BOOST RAMP!'
-        : c.kind === 'bar'
-        ? 'BARRIER // JUMP!'
-        : c.kind === 'construction'
-        ? 'HIGH ROAD // JUMP UP!'
-        : doorProgress > 0
-        ? 'DOOR OPENING...'
-        : 'LOCKED // GET THE KEY';
-    const at = c.kind === 'construction' ? c.x - c.half + 60 : isRoadEnd(c) ? c.x - c.half : c.x;
-    ctx.font = 'bold 12px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffffff';
-    const labelY = c.kind === 'keyGate' ? 112 : ROAD_TOP - (c.kind === 'gap' || isRoadEnd(c) ? 14 : 74);
-    ctx.fillText(label, roadToScreen(at, ROAD_TOP, camX, viewW), labelY);
   }
   ctx.restore();
 }
 
-function drawBarrier(ctx: CanvasRenderingContext2D, x0: number, x1: number, y0: number, y1: number, h: number, stripe: string, camX: number, viewW: number): void {
+export function drawRoadLabel(
+  ctx: CanvasRenderingContext2D,
+  c: RoadChallenge | undefined,
+  doorProgress: number,
+  camX: number,
+  viewW: number,
+  covered: (x: number, y: number, half: number) => boolean
+): void {
+  if (!c || c.cleared || c.kind === 'blocks' || !visible(c, camX, viewW)) return;
+  const label =
+    isRoadEnd(c)
+      ? 'ROAD ENDS HERE'
+      : c.kind === 'gap'
+      ? 'BROKEN GAP // JUMP!'
+      : c.kind === 'ramp'
+      ? 'BOOST RAMP!'
+      : c.kind === 'bar'
+      ? 'BARRIER // JUMP!'
+      : c.kind === 'construction'
+      ? 'HIGH ROAD // JUMP UP!'
+      : doorProgress > 0
+      ? 'DOOR OPENING...'
+      : 'LOCKED // GET THE KEY';
+  const at = c.kind === 'construction' ? c.x - c.half + 60 : isRoadEnd(c) ? c.x - c.half : c.x;
+  const x = roadToScreen(at, ROAD_TOP, camX, viewW);
+  ctx.save();
+  ctx.font = 'bold 12px monospace';
+  ctx.textAlign = 'center';
+  const labelY = c.kind === 'keyGate' ? 112 : ROAD_TOP - (c.kind === 'gap' || isRoadEnd(c) ? 14 : 74);
+  const half = ctx.measureText(label).width / 2 + 7;
+  if (!covered(x, labelY - 4, half)) {
+    ctx.fillStyle = 'rgba(5, 8, 18, 0.7)';
+    ctx.fillRect(x - half, labelY - 13, half * 2, 18);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(label, x, labelY);
+  }
+  ctx.restore();
+}
+
+type Face = (along: number, up: number) => Pt;
+
+// One side of an energy barrier: dark core, lit frame, light bars and a scan line
+function energyFace(ctx: CanvasRenderingContext2D, at: Face, color: string, bars: number, time: number, scan: boolean): void {
+  poly(ctx, [at(0, 0), at(1, 0), at(1, 1), at(0, 1)], '#10182a');
+  const alpha = ctx.globalAlpha;
+  ctx.globalAlpha = alpha * 0.16;
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.globalAlpha = alpha * 0.6;
+  ctx.beginPath();
+  for (let i = 1; i < bars; i++) {
+    const a = i / bars;
+    ctx.moveTo(...at(a, 0.16));
+    ctx.lineTo(...at(a, i % 2 ? 0.84 : 0.58));
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  if (scan) {
+    const v = (time * 0.9) % 1;
+    ctx.globalAlpha = alpha * (1 - v) * 0.9;
+    line(ctx, [at(0, v), at(1, v)], '#ffffff', 1.6);
+  }
+  ctx.globalAlpha = alpha;
+}
+
+function drawBarrier(
+  ctx: CanvasRenderingContext2D, x0: number, x1: number, y0: number, y1: number, full: number, rise: number, color: string, camX: number, viewW: number, time: number
+): void {
   const P = (rx: number, y: number, z: number): Pt => [roadToScreen(rx, y, camX, viewW), y - z * roadScale(y)];
-  const striped = (at: (along: number, up: number) => Pt, bands: number) => {
-    poly(ctx, [at(0, 0), at(1, 0), at(1, 1), at(0, 1)], '#131a2b');
-    ctx.save();
-    ctx.clip();
-    for (let i = -1; i < bands; i++) {
-      const a = (i + 0.1) / bands;
-      const w = 0.5 / bands;
-      const skew = 0.7 / bands;
-      poly(ctx, [at(a, 0), at(a + w, 0), at(a + w + skew, 1), at(a + skew, 1)], stripe);
-    }
-    ctx.restore();
-  };
-  poly(ctx, [P(x0 - 8, y0, 0), P(x1 + 8, y0, 0), P(x1 + 8, y1, 0), P(x0 - 8, y1, 0)], 'rgba(0, 0, 0, 0.45)');
+  const plate = (grow: number): Pt[] => [P(x0 - grow, y0, 0), P(x1 + grow, y0, 0), P(x1 + grow, y1, 0), P(x0 - grow, y1, 0)];
+  const alpha = ctx.globalAlpha;
+  poly(ctx, plate(8), 'rgba(0, 0, 0, 0.5)');
+  ctx.globalAlpha = alpha * (rise < 1 ? 0.3 + 0.25 * Math.sin(time * 22) : 0.16);
+  poly(ctx, plate(8 + (1 - Math.min(1, rise)) * 26), color);
+  ctx.globalAlpha = alpha;
+  line(ctx, [...plate(4), plate(4)[0]], color, 1.5);
+  const h = full * rise;
+  if (h < 1) return;
   const mid = camX + viewW / 2;
-  const long = Math.max(3, Math.round((y1 - y0) / 26));
-  const side = (rx: number) => striped((t, v) => P(rx, y0 + (y1 - y0) * t, h * v), long);
+  const long = Math.max(3, Math.round((y1 - y0) / 22));
+  const side = (rx: number) => energyFace(ctx, (t, v) => P(rx, y0 + (y1 - y0) * t, h * v), color, long, time, true);
   if (x0 > mid) side(x0);
   if (x1 < mid) side(x1);
-  striped((t, v) => P(x0 + (x1 - x0) * v, y0 + (y1 - y0) * t, h), long);
-  striped((t, v) => P(x0 + (x1 - x0) * t, y1, h * v), Math.max(2, Math.round((x1 - x0) / 26)));
-  for (const pts of [[P(x0, y0, h), P(x1, y0, h), P(x1, y1, h), P(x0, y1, h), P(x0, y0, h)], [P(x0, y1, h), P(x0, y1, 0), P(x1, y1, 0), P(x1, y1, h)]]) {
-    line(ctx, pts, stripe, 2);
-  }
+  poly(ctx, [P(x0, y0, h), P(x1, y0, h), P(x1, y1, h), P(x0, y1, h)], '#2a3550');
+  energyFace(ctx, (t, v) => P(x0 + (x1 - x0) * t, y1, h * v), color, 3, time, false);
+  const frames: Pt[][] = [
+    [P(x0, y0, h), P(x1, y0, h), P(x1, y1, h), P(x0, y1, h), P(x0, y0, h)],
+    [P(x0, y1, h), P(x0, y1, 0), P(x1, y1, 0), P(x1, y1, h)],
+  ];
+  ctx.globalAlpha = alpha * 0.25;
+  for (const pts of frames) line(ctx, pts, color, 7);
+  ctx.globalAlpha = alpha;
+  for (const pts of frames) line(ctx, pts, color, 2.4);
+  line(ctx, [P(x0, y1, h), P(x0, y0, h)], '#ffffff', 1);
 }
 
-export function drawBlock(ctx: CanvasRenderingContext2D, c: RoadChallenge, lane: number, camX: number, viewW: number): void {
+export function drawBlock(ctx: CanvasRenderingContext2D, c: RoadChallenge, lane: number, camX: number, viewW: number, time: number, lead: number): void {
   if (!visible(c, camX, viewW)) return;
   const [y0, y1] = LANES[lane];
-  drawBarrier(ctx, c.x - c.half, c.x + c.half, y0 + 6, y1 - 6, BLOCK_HEIGHT, '#ff5a3c', camX, viewW);
+  drawBarrier(ctx, c.x - c.half, c.x + c.half, y0 + 6, y1 - 6, BLOCK_HEIGHT, riseOf(c.x, lead), '#ff5a3c', camX, viewW, time);
 }
 
-function drawSkyway(ctx: CanvasRenderingContext2D, c: RoadChallenge, camX: number, viewW: number, time: number): void {
+function drawSkyway(ctx: CanvasRenderingContext2D, c: RoadChallenge, camX: number, viewW: number, time: number, lead: number): void {
   for (const [end, dir] of [[c.x - c.half, -1], [c.x + c.half, 1]]) {
     const P = (dx: number, y: number): Pt => [roadToScreen(end + dir * dx, y, camX, viewW), y];
     poly(ctx, [P(14, 340), P(120, 340), P(120, 446), P(14, 446)], 'rgba(0, 0, 0, 0.45)');
@@ -701,35 +759,49 @@ function drawSkyway(ctx: CanvasRenderingContext2D, c: RoadChallenge, camX: numbe
   for (const w of skywayWalls(c)) {
     const x = roadToScreen(w.x, 392, camX, viewW);
     if (x < -60 || x > viewW + 60) continue;
-    const top = 392 - w.to;
-    const tall = w.to - w.from;
-    const g = ctx.createLinearGradient(x - 20, 0, x + 20, 0);
-    g.addColorStop(0, '#0c1220');
-    g.addColorStop(0.45, '#4a5876');
-    g.addColorStop(1, '#0a0f1b');
-    ctx.fillStyle = g;
-    ctx.fillRect(x - 20, top, 40, tall);
-    ctx.fillStyle = '#ff5a3c';
-    for (let y = top + ((time * 30) % 44); y < top + tall - 12; y += 44) ctx.fillRect(x - 20, y, 40, 12);
-    ctx.strokeStyle = '#ff8a70';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x - 20, top, 40, tall);
-    const tip = w.from < 0 ? top : top + tall;
-    ctx.fillStyle = Math.sin(time * 8) > 0 ? '#ffe600' : '#7a6a1c';
-    ctx.fillRect(x - 26, tip - 4, 52, 8);
+    const rise = riseOf(w.x, lead);
+    const low = w.from < 0;
+    const tall = (w.to - w.from) * rise;
+    const top = low ? 392 - w.from - tall : 392 - w.to;
+    const tip = low ? top : top + tall;
+    if (tall > 2) {
+      ctx.fillStyle = '#10182a';
+      ctx.fillRect(x - 20, top, 40, tall);
+      ctx.fillStyle = 'rgba(255, 90, 60, 0.16)';
+      ctx.fillRect(x - 20, top, 40, tall);
+      ctx.fillStyle = 'rgba(255, 138, 112, 0.75)';
+      for (let n = 0; n < 5; n++) {
+        const run = tall * (0.3 + ((n * 37) % 50) / 100);
+        ctx.fillRect(x - 15 + n * 7, low ? tip + 14 : tip - 14 - run, 2, run);
+      }
+      const scan = (time * 90) % tall;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+      ctx.fillRect(x - 20, low ? tip + scan : tip - scan, 40, 2);
+      ctx.strokeStyle = 'rgba(255, 90, 60, 0.3)';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(x - 20, top, 40, tall);
+      ctx.strokeStyle = '#ff8a70';
+      ctx.lineWidth = 2.4;
+      ctx.strokeRect(x - 20, top, 40, tall);
+    }
+    ctx.fillStyle = rise < 1 || Math.sin(time * 8) > 0 ? '#ffe600' : '#7a6a1c';
+    ctx.fillRect(x - 27, tip - 4, 54, 8);
   }
   const at = (h: Hazard): Pt => [roadToScreen(h.x, 392, camX, viewW), 392 - h.z];
   for (const m of skywayMines(c, time)) {
     const [x, y] = at(m);
     if (x < -60 || x > viewW + 60) continue;
+    const rise = riseOf(m.x, lead);
+    if (rise < 0.03) continue;
     const pulse = 0.5 + 0.5 * Math.sin(time * 9 + m.x);
     const g = ctx.createRadialGradient(x, y, 2, x, y, 44);
     g.addColorStop(0, `rgba(255, 70, 60, ${0.45 + pulse * 0.4})`);
     g.addColorStop(1, 'rgba(255, 70, 60, 0)');
     ctx.fillStyle = g;
-    ctx.fillRect(x - 44, y - 44, 88, 88);
+    if (rise > 0.8) ctx.fillRect(x - 44, y - 44, 88, 88);
     ctx.save();
     ctx.translate(x, y);
+    ctx.scale(rise, rise);
     ctx.rotate(time * 0.9);
     for (let i = 0; i < 8; i++) {
       ctx.rotate(Math.PI / 4);
@@ -992,7 +1064,7 @@ export function drawDestination(
   const plate = ctx.createLinearGradient(0, ROAD_TOP, 0, ROAD_BOTTOM);
   plate.addColorStop(0, '#1d2b49');
   plate.addColorStop(1, '#0b1224');
-  poly(ctx, [P(fx, ROAD_TOP), P(fx + 900, ROAD_TOP), P(fx + 900, ROAD_BOTTOM), P(fx, ROAD_BOTTOM)], plate);
+  poly(ctx, [P(fx, ROAD_TOP), P(fx + 1900, ROAD_TOP), P(fx + 1900, ROAD_BOTTOM), P(fx, ROAD_BOTTOM)], plate);
   for (let i = 0; i < 6; i++) {
     ctx.globalAlpha = 0.25 + 0.6 * Math.max(0, Math.sin(time * 4 - i));
     line(ctx, [P(fx + 30 + i * 70, ROAD_TOP + 10), P(fx + 80 + i * 70, 396), P(fx + 30 + i * 70, ROAD_BOTTOM - 10)], stage.secondaryColor, 5);

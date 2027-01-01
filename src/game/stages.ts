@@ -179,7 +179,7 @@ const STAGE_CONFIGS: StageConfig[] = [
     subtitle: 'BY BIKE TO THE LIGHTHOUSE // BREAK THROUGH THE PATROLS',
     destination: 'THE OLD LIGHTHOUSE',
     mode: 'cycle',
-    length: 104000,
+    length: 116000,
     primaryColor: '#ff2bd6',
     secondaryColor: '#ffe600',
     skyTop: '#120624',
@@ -288,7 +288,7 @@ const STAGE_CONFIGS: StageConfig[] = [
     subtitle: 'BY CAR TO THE CITADEL // THE ROAD KINGS HOLD THE WAY',
     destination: 'CORE CITADEL',
     mode: 'car',
-    length: 142000,
+    length: 156000,
     primaryColor: '#ff9500',
     secondaryColor: '#00f5ff',
     skyTop: '#08051b',
@@ -386,7 +386,7 @@ const STAGE_CONFIGS: StageConfig[] = [
   },
 ];
 
-const LENGTH_SCALE = { foot: 8, plane: 3.4, cycle: 1, car: 1 };
+const LENGTH_SCALE = { foot: 11, plane: 4, cycle: 1, car: 1 };
 
 export const STAGES: StageConfig[] = STAGE_CONFIGS.map((stage) => ({
   ...stage,

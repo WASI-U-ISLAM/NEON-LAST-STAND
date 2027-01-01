@@ -1,6 +1,7 @@
 import { FighterLook, glowLine } from './characters';
 import { rgbOf } from './gridworld';
 import { drawHorizon, drawScenery } from './scenery';
+import { riseOf } from './road';
 import { Realm, StageConfig } from './types';
 import { drawFighterJet, JET_CLAW } from './vehicles';
 
@@ -33,10 +34,12 @@ interface Shot {
   target: number;
   damage: number;
   spent: boolean;
+  alt: number; // jet only: height it was fired at
 }
 
 export interface PovInput {
   mx: number;
+  my: number;
   fire: boolean;
   heavy: boolean;
   dodge: boolean;
@@ -44,7 +47,8 @@ export interface PovInput {
 }
 
 interface Block {
-  bar: boolean;
+  bar: boolean; // spans the whole way
+  over?: boolean; // jet only: fly over it (true) or under it (false)
   lane: number;
   half: number;
   depth: number;
@@ -59,7 +63,10 @@ export interface PovHooks {
 
 const HORIZON = 188;
 const GROUND = 500;
-const RAIDER_HP = 5;
+const RAIDER_HP = 4;
+const AIM_WIDTH = { foot: 0.2, cycle: 0.17, car: 0.22, plane: 0.21 }; // how far off centre a shot still hits
+const CLIMB = 70; // how much one unit of altitude lifts the jet
+const CLEAR_AT = 0.2;
 const ROLL = 0.52; // how fast the road comes at you
 
 interface Roadside {
@@ -119,6 +126,7 @@ export class PovFight {
   private shots: Shot[] = [];
   private sparks: { lane: number; depth: number; t: number; color: string }[] = [];
   private lane = 0;
+  private alt = 0; // jet only, -1 low .. 1 high
   private tilt = 0;
   private fireCooldown = 0;
   private heavyCooldown = 0;
@@ -146,6 +154,10 @@ export class PovFight {
     return this.kills >= this.goal && this.raiders.length === 0;
   }
 
+  private get flying(): boolean {
+    return this.stage.mode === 'plane';
+  }
+
   private get alive(): number {
     return this.raiders.filter((r) => r.hp > 0).length;
   }
@@ -169,7 +181,8 @@ export class PovFight {
     this.tilt += (speed * 0.09 - this.tilt) * Math.min(1, dt * 9);
 
     this.jump = Math.max(0, this.jump - dt);
-    if (inp.jump && this.jump <= 0) {
+    if (this.flying) this.alt = Math.max(-1, Math.min(1, this.alt - inp.my * 1.7 * dt));
+    else if (inp.jump && this.jump <= 0) {
       this.jump = JUMP_TIME;
       hooks.sfx('jump');
     }
@@ -185,19 +198,19 @@ export class PovFight {
     }
 
     const target = this.raiders
-      .filter((r) => r.hp > 0 && r.depth < 0.9)
-      .sort((a, b) => Math.abs(a.lane - this.lane) + a.depth * 0.3 - (Math.abs(b.lane - this.lane) + b.depth * 0.3))[0];
+      .filter((r) => r.hp > 0 && r.depth < 0.9 && Math.abs(r.lane - this.lane) < AIM_WIDTH[this.stage.mode])
+      .sort((a, b) => a.depth - b.depth)[0];
     this.locked = target?.id ?? 0;
     const heavy = inp.heavy && this.heavyCooldown <= 0;
-    if (target && (heavy || (inp.fire && this.fireCooldown <= 0))) {
+    if (heavy || (inp.fire && this.fireCooldown <= 0)) {
       if (heavy) this.heavyCooldown = 0.9;
-      this.fireCooldown = 0.17;
+      this.fireCooldown = 0.16;
       this.recoil = 1;
-      this.shots.push({ mine: true, lane: this.lane, depth: 0.04, target: target.id, damage: heavy ? 3 : 1, spent: false });
+      this.shots.push({ mine: true, lane: this.lane, depth: 0.04, target: 0, damage: heavy ? 3 : 1, spent: false, alt: this.alt });
       hooks.sfx('discThrow');
-      if (target.evadeCooldown <= 0 && Math.random() < [0.12, 0.22, 0.34][this.difficulty]) {
+      if (target && target.evadeCooldown <= 0 && Math.random() < [0.08, 0.16, 0.28][this.difficulty]) {
         target.evade = 0.4;
-        target.evadeCooldown = 2.2;
+        target.evadeCooldown = 2.6;
         target.goal = Math.max(-0.85, Math.min(0.85, target.lane + (target.lane > 0 ? -0.55 : 0.55)));
       }
     }
@@ -217,7 +230,8 @@ export class PovFight {
     if (this.blockIn <= 0 && this.kills < this.goal) {
       this.blockIn = [3.6, 2.7, 2.0][this.difficulty] * (0.8 + Math.random() * 0.45);
       const roll = Math.random();
-      if (roll < 0.45) this.blocks.push({ bar: true, lane: 0, half: 1.18, depth: 1, passed: false });
+      if (this.flying && roll < 0.64) this.blocks.push({ bar: true, over: roll < 0.32, lane: 0, half: 1.25, depth: 1, passed: false });
+      else if (roll < 0.45) this.blocks.push({ bar: true, lane: 0, half: 1.18, depth: 1, passed: false });
       else if (roll < 0.75) {
         const lane = Math.max(-0.75, Math.min(0.75, this.lane * 0.9 + (Math.random() - 0.5) * 0.3));
         this.blocks.push({ bar: false, lane, half: 0.3, depth: 1, passed: false });
@@ -231,7 +245,8 @@ export class PovFight {
       if (b.passed || b.depth > 0.075) continue;
       b.passed = true;
       const inWay = b.bar || Math.abs(b.lane - this.lane * 0.9) < b.half + 0.1;
-      if (!inWay || (b.bar && this.height > 0.38)) continue;
+      const clear = b.over === undefined ? this.height > 0.38 : b.over ? this.alt > CLEAR_AT : this.alt < -CLEAR_AT;
+      if (!inWay || (b.bar && clear)) continue;
       hooks.hurt(14);
       hooks.sfx('heavyHit');
       this.word = 'CRASH!';
@@ -289,7 +304,7 @@ export class PovFight {
     if (r.aim > 0) {
       r.aim -= dt;
       if (r.aim <= 0) {
-        this.shots.push({ mine: false, lane: this.lane + (Math.random() - 0.5) * 0.12, depth: r.depth - 0.03, target: r.id, damage: 11, spent: false });
+        this.shots.push({ mine: false, lane: this.lane + (Math.random() - 0.5) * 0.12, depth: r.depth - 0.03, target: r.id, damage: 11, spent: false, alt: this.alt });
         r.hot = 0.45;
         r.cooldown = [2.4, 1.8, 1.35][this.difficulty] + Math.random() * 0.7;
         hooks.sfx('punch');
@@ -303,15 +318,12 @@ export class PovFight {
   private moveShots(dt: number, hooks: PovHooks): void {
     for (const s of this.shots) {
       if (s.mine) {
+        const before = s.depth;
         s.depth += dt * 2.3;
-        const r = this.raiders.find((o) => o.id === s.target && o.hp > 0);
+        const r = this.raiders.find(
+          (o) => o.hp > 0 && s.depth >= o.depth && before < o.depth + 0.02 && Math.abs(s.lane - o.lane) < AIM_WIDTH[this.stage.mode]
+        );
         if (!r) continue;
-        if (r.evade <= 0) s.lane += (r.lane - s.lane) * Math.min(1, dt * 14);
-        if (s.depth < r.depth) continue;
-        if (Math.abs(s.lane - r.lane) > 0.2) {
-          s.target = -1;
-          continue;
-        }
         s.spent = true;
         r.hp -= s.damage;
         r.flash = 0.1;
@@ -327,7 +339,7 @@ export class PovFight {
         s.depth -= dt * 0.72;
         if (s.depth > 0.04) continue;
         s.spent = true;
-        const near = Math.abs(s.lane - this.lane) < 0.2;
+        const near = Math.abs(s.lane - this.lane) < 0.2 && (!this.flying || Math.abs(s.alt - this.alt) < 0.4);
         if (this.dodge > 0) {
           this.word = 'DODGED!';
           this.notice = 0.7;
@@ -342,7 +354,7 @@ export class PovFight {
     const near = Math.pow(Math.max(0, t), 2.1);
     return {
       x: W / 2 + (lane - this.lane * 0.9) * (26 + near * W * 0.62) - this.lane * 20,
-      y: HORIZON + near * (GROUND - HORIZON) + 3,
+      y: HORIZON + near * (GROUND - HORIZON) + 3 + (this.flying ? this.alt * CLIMB * (0.14 + near * 2.7) : 0),
       k: 0.14 + near * 2.7,
     };
   }
@@ -369,7 +381,7 @@ export class PovFight {
       const p = this.project(s.lane, s.depth, W);
       const q = this.project(s.lane, s.depth + (s.mine ? -0.07 : 0.07), W);
       const color = s.mine ? look.glow : '#ff3b3b';
-      const lift = mode === 'plane' ? 60 : s.mine ? 26 : 26 + 46 * Math.min(1, s.depth * 2.4);
+      const lift = mode === 'plane' ? 60 + s.alt * CLIMB * (1 - Math.min(1, s.depth * (s.mine ? 4 : 2.4))) : s.mine ? 26 : 26 + 46 * Math.min(1, s.depth * 2.4);
       glowLine(ctx, [[q.x, q.y - lift * q.k], [p.x, p.y - lift * p.k]], color, Math.max(1.5, (s.damage > 1 && s.mine ? 7 : 4) * p.k));
     }
     for (const s of this.sparks) {
@@ -382,6 +394,7 @@ export class PovFight {
       }
       ctx.globalAlpha = 1;
     }
+    if (chase <= 0) this.drawSight(ctx, W, mode);
     if (chase > 0) this.drawOwnMachine(ctx, W, H, time, look, mount, chase);
     ctx.restore();
 
@@ -393,8 +406,10 @@ export class PovFight {
 
     ctx.save();
     ctx.textAlign = 'center';
+    ctx.font = 'bold 12px monospace';
+    const plate = ctx.measureText(this.hint).width / 2 + 16;
     ctx.fillStyle = 'rgba(5, 8, 18, 0.78)';
-    ctx.fillRect(W / 2 - 210, 84, 420, 48);
+    ctx.fillRect(W / 2 - plate, 84, plate * 2, 48);
     ctx.fillStyle = '#ffe600';
     ctx.font = 'bold 18px monospace';
     ctx.fillText(`AMBUSH // ${this.kills} / ${this.goal} DOWN`, W / 2, 104);
@@ -407,6 +422,25 @@ export class PovFight {
       ctx.fillText(this.word, W / 2, 168);
     }
     ctx.restore();
+  }
+
+  private drawSight(ctx: CanvasRenderingContext2D, W: number, mode: string): void {
+    const p = this.project(this.lane, 0.34, W);
+    const y = p.y - (mode === 'plane' ? 60 : 42) * p.k;
+    const on = this.locked > 0;
+    const r = (on ? 15 : 21) + this.recoil * 5;
+    ctx.strokeStyle = on ? '#ff3b3b' : 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = on ? 3 : 2;
+    ctx.beginPath();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      ctx.moveTo(p.x + dx * r * 0.5, y + dy * r * 0.5);
+      ctx.lineTo(p.x + dx * r * 1.25, y + dy * r * 1.25);
+    }
+    ctx.moveTo(p.x + r, y);
+    ctx.arc(p.x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = on ? '#ff3b3b' : '#ffffff';
+    ctx.fillRect(p.x - 1.5, y - 1.5, 3, 3);
   }
 
   private drawOwnMachine(ctx: CanvasRenderingContext2D, W: number, H: number, time: number, look: FighterLook, mount: PovMount, chase: number): void {
@@ -616,7 +650,7 @@ export class PovFight {
   private drawSkyAhead(ctx: CanvasRenderingContext2D, W: number, H: number, time: number): void {
     const grid = this.realm === 'grid';
     ctx.save();
-    ctx.translate(-W * 0.25, 300 - 372 * 1.5);
+    ctx.translate(-W * 0.25, 300 - 372 * 1.5 + this.alt * 16);
     ctx.scale(1.5, 1.5);
     if (grid) drawHorizon(ctx, this.stage, 400 + this.lane * 90, time, W, this.realm);
     else drawScenery(ctx, this.stage, 400 + this.lane * 90, 1000, W, H, this.realm);
@@ -631,7 +665,7 @@ export class PovFight {
       const z = (time * 0.8 + i * 0.137) % 1;
       const r = 40 + z * z * W * 0.75;
       const x = cx + Math.cos(a) * r;
-      const y = 262 + Math.sin(a) * r * 0.7;
+      const y = 262 + this.alt * 16 + Math.sin(a) * r * 0.7;
       const size = 8 + z * z * 130;
       const g = ctx.createRadialGradient(x, y, 0, x, y, size);
       g.addColorStop(0, `rgba(255, 255, 255, ${z * 0.26})`);
@@ -644,7 +678,7 @@ export class PovFight {
   private drawGridCanyon(ctx: CanvasRenderingContext2D, W: number, H: number, time: number, cx: number): void {
     const at = (lane: number, u: number, h = 0): Pt => {
       const near = Math.pow(u, 2.1);
-      return [cx + (lane - this.lane * 0.5) * (26 + near * W * 0.62), 300 + near * (H - 235) - h * (0.14 + near * 2.7)];
+      return [cx + (lane - this.lane * 0.5) * (26 + near * W * 0.62), 300 + near * (H - 235) - (h - this.alt * CLIMB) * (0.14 + near * 2.7)];
     };
     const fillPoly = (pts: Pt[], fill: string) => {
       ctx.beginPath();
@@ -678,14 +712,20 @@ export class PovFight {
   }
 
   private drawBlock(ctx: CanvasRenderingContext2D, b: Block, W: number, time: number): void {
-    const sky = this.stage.mode === 'plane';
+    const back = Math.min(1.05, b.depth + 0.035);
     const near = this.project(b.lane, b.depth, W);
-    const far = this.project(b.lane, Math.min(1.05, b.depth + 0.035), W);
-    const tall = b.bar ? 36 : 96;
-    const lift = sky ? 34 : 0;
+    const far = this.project(b.lane, back, W);
+    const rise = riseOf(b.depth, 0, 0.42, 0.97);
+    // Height range of the finished obstacle
+    const [lo, hi] = b.over === undefined ? (this.flying ? [-60, 190] : [0, b.bar ? 36 : 96]) : b.over ? [-150, 60 + CLIMB * CLEAR_AT - 8] : [60 - CLIMB * CLEAR_AT + 8, 320];
+    const post = this.flying && !b.bar;
+    const h0 = post ? 60 - (60 - lo) * rise : b.over === false ? hi - (hi - lo) * rise : lo;
+    const h1 = post ? 60 + (hi - 60) * rise : b.over === false ? hi : lo + (hi - lo) * rise;
+    const half = b.half * (b.bar ? 1 : 0.35 + 0.65 * Math.min(1, rise));
+    const color = b.bar ? (b.over === false ? '#ff5ad0' : '#ffc21a') : '#ff5a3c';
     const edge = (p: typeof near, side: number, h: number): Pt => {
-      const q = this.project(b.lane + side * b.half, p === near ? b.depth : Math.min(1.05, b.depth + 0.035), W);
-      return [q.x, q.y - (h + lift) * q.k];
+      const q = this.project(b.lane + side * half, p === near ? b.depth : back, W);
+      return [q.x, q.y - h * q.k];
     };
     const quad = (pts: Pt[], fill: string) => {
       ctx.beginPath();
@@ -695,26 +735,51 @@ export class PovFight {
       ctx.fill();
     };
     ctx.save();
-    ctx.globalAlpha = Math.min(1, (1.02 - b.depth) * 6);
-    if (!sky) quad([edge(near, -1.05, -2), edge(near, 1.05, -2), edge(far, 1.05, 0), edge(far, -1.05, 0)], 'rgba(0, 0, 0, 0.5)');
-    quad([edge(far, -1, tall), edge(far, 1, tall), edge(near, 1, tall), edge(near, -1, tall)], '#5a6680');
-    const front: Pt[] = [edge(near, -1, 0), edge(near, 1, 0), edge(near, 1, tall), edge(near, -1, tall)];
-    quad(front, '#141a2a');
-    ctx.save();
-    ctx.clip();
-    const [x0, y0] = front[3];
-    const [x1, y1] = front[1];
-    const w = Math.max(5, 26 * near.k);
-    for (let x = x0 - (y1 - y0); x < x1; x += w * 2) quad([[x, y1], [x + w, y1], [x + w + (y1 - y0), y0], [x + (y1 - y0), y0]], b.bar ? '#ffc21a' : '#ff5a3c');
-    ctx.restore();
-    glowLine(ctx, [front[3], front[2]], b.bar ? '#ffe600' : '#ff3b3b', Math.max(1.5, 3.4 * near.k));
-    if (b.depth < 0.72 && b.depth > 0.1) {
-      const [lx, ly] = [near.x, near.y - (tall + lift + 16) * near.k];
+    const alpha = Math.min(1, (1.02 - b.depth) * 6);
+    ctx.globalAlpha = alpha;
+    if (!this.flying) {
+      quad([edge(near, -1.05, -2), edge(near, 1.05, -2), edge(far, 1.05, 0), edge(far, -1.05, 0)], 'rgba(0, 0, 0, 0.5)');
+      ctx.globalAlpha = alpha * (0.35 + 0.2 * Math.sin(time * 22));
+      quad([edge(near, -1.1, -4), edge(near, 1.1, -4), edge(far, 1.1, 2), edge(far, -1.1, 2)], color);
+      ctx.globalAlpha = alpha;
+    }
+    if (rise > 0.03) {
+      if (b.over === false) quad([edge(far, -1, h0), edge(far, 1, h0), edge(near, 1, h0), edge(near, -1, h0)], '#1b2438');
+      else quad([edge(far, -1, h1), edge(far, 1, h1), edge(near, 1, h1), edge(near, -1, h1)], '#3a4764');
+      const face = (u: number, v: number): Pt => edge(near, u * 2 - 1, h0 + (h1 - h0) * v);
+      quad([face(0, 0), face(1, 0), face(1, 1), face(0, 1)], '#10182a');
+      ctx.globalAlpha = alpha * 0.17;
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.globalAlpha = alpha * 0.65;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1, 2.2 * near.k);
+      ctx.beginPath();
+      const bars = b.bar ? 16 : 6;
+      for (let i = 1; i < bars; i++) {
+        const [from, to] = b.over === false ? [0.05, 0.3 + ((i * 37) % 40) / 100] : [0.95, 0.7 - ((i * 37) % 40) / 100];
+        ctx.moveTo(...face(i / bars, from));
+        ctx.lineTo(...face(i / bars, to));
+      }
+      ctx.stroke();
+      const scan = (time * 1.1) % 1;
+      ctx.globalAlpha = alpha * (1 - scan);
+      ctx.strokeStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(...face(0, b.over === false ? scan : 1 - scan));
+      ctx.lineTo(...face(1, b.over === false ? scan : 1 - scan));
+      ctx.stroke();
+      ctx.globalAlpha = alpha;
+      glowLine(ctx, [face(0, 0), face(0, 1), face(1, 1), face(1, 0), face(0, 0)], color, Math.max(1.5, 3.2 * near.k));
+    }
+    if (b.depth < 0.8 && b.depth > 0.1) {
+      const size = Math.round(13 + 13 * near.k);
+      const ly = b.over === false ? near.y - h0 * near.k + size + 4 : near.y - (h1 + 12) * near.k;
       ctx.globalAlpha = 0.75 + 0.25 * Math.sin(time * 16);
       ctx.textAlign = 'center';
-      ctx.fillStyle = b.bar ? '#ffe600' : '#ff8a70';
-      ctx.font = `900 ${Math.round(12 + 15 * near.k)}px monospace`;
-      ctx.fillText(b.bar ? 'JUMP!' : '< STEER >', b.bar ? W / 2 - this.lane * 20 : lx, ly);
+      ctx.fillStyle = color;
+      ctx.font = `900 ${size}px monospace`;
+      ctx.fillText(b.over === undefined ? (b.bar ? 'JUMP!' : '< STEER >') : b.over ? 'FLY UP!' : 'FLY DOWN!', b.bar ? W / 2 - this.lane * 20 : near.x, Math.max(190, ly));
     }
     ctx.restore();
   }
@@ -726,7 +791,7 @@ export class PovFight {
     const dead = r.hp <= 0;
     const lift = mode === 'plane' ? 60 + Math.sin(time * 2 + r.id) * 14 - r.wreck * r.wreck * 70 : 0;
     const over = this.blocks.find((b) => Math.abs(b.depth - r.depth) < 0.075 && (b.bar || Math.abs(b.lane - r.lane) < b.half + 0.2));
-    const clear = over ? Math.cos(((over.depth - r.depth) / 0.075) * (Math.PI / 2)) * (over.bar ? 58 : 118) : 0;
+    const clear = over ? Math.cos(((over.depth - r.depth) / 0.075) * (Math.PI / 2)) * (over.over === false ? -64 : over.bar ? 58 : 118) : 0;
     const hop = dead && mode !== 'plane' ? Math.sin(Math.min(1, r.wreck * 1.4) * Math.PI) * 46 : clear;
     const bounce = mode === 'plane' || dead ? 0 : Math.sin(time * 31 + r.id * 2) * 0.7;
 

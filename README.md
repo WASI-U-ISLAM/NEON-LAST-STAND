@@ -4,7 +4,7 @@
 
 A neon action arcade game that runs in the browser. Fight on foot, ride a bike, drive a car and fly a jet through five sectors, jumping between a glowing Grid world and the real Earth.
 
-**[Play now](https://wasi-u-islam.github.io/NEON-LAST-STAND/)** on PC, Android or iPhone. Nothing to install.
+**[Play now](https://wasi-u-islam.github.io/NEON-LAST-STAND/)** on PC, phone or tablet. Nothing to install.
 
 ---
 
@@ -43,13 +43,10 @@ More in the [screenshots](screenshots) folder.
 - **Three fighters:** PIXX, NOVA and KIRA, each with their own stats and special move.
 - **Customize** your costume, bike, car and jet.
 - **Upgrade shop** between sectors.
-- **Local co-op** for two players on one keyboard.
 - **Original synth soundtrack** played live in the browser.
-- **Touch controls** that appear on phones, with a layout you can rearrange. Keyboard keys can be changed too.
+- **Touch controls** that appear on phones and tablets, with a layout you can rearrange. Keyboard keys can be changed too.
 
 ## Controls
-
-### One player
 
 | Action | Key |
 |---|---|
@@ -69,23 +66,11 @@ More in the [screenshots](screenshots) folder.
 | Pause | `P` or `Esc` |
 | Full screen / mute | `F` / `M` |
 
-In first-person view: `K` or click to shoot, `Ctrl` to dodge shots, `Space` to jump barriers.
+In first-person view: steer with `A` `D` to put the crosshair on an enemy, `K` or click to shoot, `Ctrl` to dodge shots, `Space` to jump barriers. In the jet, use `W` `S` to fly over or under barriers.
 
-### Two players
+### Phone and tablet
 
-| Action | Player 1 | Player 2 |
-|---|---|---|
-| Move | `W` `A` `S` `D` | Arrow keys |
-| Attack | `F` | `J` or `Num 1` |
-| Fire weapon | `X` | `K` or `Num 2` |
-| Jump | `H` or `C` | `L` or `Num 3` |
-| Special move | `R` | `U` or `Num 0` |
-| Run / boost | Left `Shift` | Right `Shift` |
-| Rope, jetpack, vehicle | `G` | `Num 7` |
-
-### Phone
-
-Hold the phone sideways. Use the joystick on the left and the buttons on the right. On iPhone, use **Share > Add to Home Screen** to play in full screen.
+Hold the device sideways. Use the joystick on the left and the buttons on the right. On iPhone, use **Share > Add to Home Screen** to play in full screen.
 
 ## Run it yourself
 

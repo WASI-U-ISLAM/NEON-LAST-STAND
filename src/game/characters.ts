@@ -376,12 +376,12 @@ function drawHood(ctx: CanvasRenderingContext2D, look: FighterLook, head: Pt, ti
 
 function drawThrusters(ctx: CanvasRenderingContext2D, look: FighterLook, at: Pt, lean: number): void {
   const t = look.t ?? 0;
-  const flow = look.flow ?? 0;
+  const flow = Math.max(0.8, look.flow ?? 0);
   ctx.save();
   ctx.translate(at[0], at[1]);
   ctx.rotate(lean + 0.12);
   for (const x of [-5, 1]) {
-    if (flow > 0.2) {
+    if (look.jetpack) {
       const len = (14 + Math.sin(t * 60 + x) * 4) * flow;
       shape(ctx, [[x - 3, 18], [x, 18 + len * 1.6], [x + 3, 18]], look.glow);
       shape(ctx, [[x - 1.5, 18], [x, 18 + len], [x + 1.5, 18]], '#ffffff');
@@ -814,6 +814,12 @@ export function strikeFrame(stage: number, t: number, variant: number): StrikeFr
     spin: num(9),
     turn: num(10),
   };
+}
+
+export function drawHead(ctx: CanvasRenderingContext2D, look: FighterLook, x: number, y: number, tilt: number): void {
+  if (look.variant === 1) drawHood(ctx, look, [x, y], tilt, true);
+  drawHelmet(ctx, look, x, y, tilt);
+  if (look.variant === 1) drawHood(ctx, look, [x, y], tilt, false);
 }
 
 export function drawRider(ctx: CanvasRenderingContext2D, look: FighterLook, crouch: number, strike: boolean): void {

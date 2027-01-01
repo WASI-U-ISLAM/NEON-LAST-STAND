@@ -8,6 +8,7 @@ import {
   buildPortals,
   buildRoadChallenges,
   chasmAnchors,
+  AMBUSH_TRAVEL,
   barrierHeight,
   buildPatrols,
   drawBlock,
@@ -18,6 +19,7 @@ import {
   drawRoadPortalFront,
   traceRoadPortal,
   drawRoadChallenges,
+  drawRoadLabel,
   finishLineX,
   gapAt,
   groundHeight,
@@ -40,14 +42,16 @@ import {
   drawProjectile,
   drawStageBackground,
   playerLook,
+  drawRibbon,
   drawRope,
+  LANDING_TIME,
   RIDE_SCALE,
   BODY_SCALE,
   ROPE_GRIP,
   spriteOptions,
 } from './sprites';
 import { VARIANTS } from './characters';
-import { blockSpan, buildSkyBlocks, drawSkyBlock, SkyBlock } from './skyway';
+import { blockSpan, buildSkyBlocks, drawSkyBlock, POV_FLIGHT, SkyBlock } from './skyway';
 import { Controls } from './controls';
 import { quality } from './quality';
 import { drawSkyAbove, prepareScenery, touchScenery } from './scenery';
@@ -71,6 +75,7 @@ import {
 } from './types';
 
 const H = 540;
+const CO_OP = false; // two players on one keyboard: hidden for now
 const Y_MIN = 278; // fighters use the full width of the road
 const Y_MAX = 514;
 const MAX_AMMO = 6;
@@ -95,6 +100,7 @@ const ROPE_HOLD = 7; // half swings before the grip gives out
 const POV_ENTER = 1.9;
 const POV_LEAVE = 1.3;
 const WIN_TIME = 5;
+const DISMOUNT = 0.85;
 const BOSS_TALK: Record<number, [string, string]> = {
   1: ['These streets already have an owner.', 'Not after tonight.'],
   3: ['Every signal ends in my furnace.', 'Then I will put out the fire.'],
@@ -149,6 +155,10 @@ export class LastStandGame {
   private warmUp = false;
   private renderScale = 2;
   private viewW = 1280;
+  private ribbons: { x: number; y: number }[][] = [[], []];
+  private rings: { x: number; y: number; t: number; color: string; size: number }[] = [];
+  private povFrom: number[] = [0, 0];
+  private page = { left: 0, top: 0, unit: 1 };
 
   private screen: GameScreen = 'title';
   private twoPlayer = false;
@@ -212,7 +222,7 @@ export class LastStandGame {
   private cineT = 0;
   private cineBoss = false;
   private cam = { x: 0, y: 0, z: 1 };
-  private parked: { p: Player; x: number; y: number }[] = [];
+  private parked: { p: Player; x: number; y: number; t: number }[] = [];
   private povShift: { t: number; dir: 1 | -1 } | null = null;
   private camY = 0;
   private mouseScreen = { x: 0, y: 0, active: false };
@@ -234,6 +244,7 @@ export class LastStandGame {
   private shakeStrength = 0;
   private bossBannerText = '';
   private bossBannerTimer = 0;
+  private bannerIsHint = false;
 
   private crtEnabled = true;
   private saved: SaveProgress = { highScore: 0, bestStage: 1, totalDefeated: 0 };
@@ -294,10 +305,18 @@ export class LastStandGame {
   private updateViewportSize(): void {
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
     this.viewW = Math.round(Math.max(960, Math.min(1440, H * aspect)) / 4) * 4;
+    // Squarer screens (tablets) get bars instead of a squeezed picture
+    const unit = Math.min(window.innerWidth / this.viewW, window.innerHeight / H);
+    const wide = aspect < 960 / H || aspect > 1440 / H;
+    this.canvas.style.width = wide ? `${this.viewW * unit}px` : '100%';
+    this.canvas.style.height = wide ? `${H * unit}px` : '100%';
+    const left = (window.innerWidth - this.viewW * unit) / 2;
+    this.page = { left, top: (window.innerHeight - H * unit) / 2, unit };
     const pads = document.getElementById('touch-overlay')?.getBoundingClientRect();
-    const unit = this.viewW / window.innerWidth;
-    this.inset = pads ? { left: Math.max(0, pads.left * unit), right: Math.max(0, (window.innerWidth - pads.right) * unit) } : { left: 0, right: 0 };
-    const shown = (window.innerHeight * (window.devicePixelRatio || 1)) / H;
+    this.inset = pads
+      ? { left: Math.max(0, (pads.left - left) / unit), right: Math.max(0, (window.innerWidth - left - pads.right) / unit) }
+      : { left: 0, right: 0 };
+    const shown = unit * (window.devicePixelRatio || 1);
     const wanted = Math.min(quality.current.scale, shown * 1.12);
     this.renderScale = [2, 1.5, 1.25, 1].find((k) => k <= wanted) ?? 0.75;
     const w = Math.round(this.viewW * this.renderScale);
@@ -444,6 +463,7 @@ export class LastStandGame {
       airTime: 0,
       airPeak: 0,
       airFlips: 0,
+      landing: 0,
       riding: false,
       stamina: 100,
       winded: false,
@@ -511,6 +531,8 @@ export class LastStandGame {
     this.pickups = [];
     this.particles = [];
     this.floaters = [];
+    this.ribbons = [[], []];
+    this.rings = [];
     this.bossBannerTimer = 0;
 
     const mode = this.currentStage().mode;
@@ -531,6 +553,7 @@ export class LastStandGame {
       p.airTime = 0;
       p.airPeak = 0;
       p.airFlips = 0;
+      p.landing = 0;
       p.riding = false;
       p.stamina = 100;
       p.winded = false;
@@ -586,7 +609,7 @@ export class LastStandGame {
     this.controls.setContext({
       show: playing,
       back: ['difficulty', 'char_select', 'customize', 'story'].includes(this.screen) && !this.nameEditing,
-      mode: this.pov ? 'pov' : this.currentStage().mode === 'plane' ? 'plane' : p?.riding ? 'ride' : 'foot',
+      mode: this.pov ? (this.currentStage().mode === 'plane' ? 'povjet' : 'pov') : this.currentStage().mode === 'plane' ? 'plane' : p?.riding ? 'ride' : 'foot',
       act: playing && !!p && !this.pov && (p.state === 'swing' || (this.racing && !p.riding) || !!this.reachableAnchor(p) || !!this.reachableSkyway(p)),
     });
   }
@@ -666,11 +689,11 @@ export class LastStandGame {
   }
 
   private updateTitle(): void {
-    if (this.input.wasPressed('ArrowUp') || this.input.wasPressed('KeyW')) {
+    if (CO_OP && (this.input.wasPressed('ArrowUp') || this.input.wasPressed('KeyW'))) {
       this.titleOption = 0;
       soundEngine.playSfx('menuMove');
     }
-    if (this.input.wasPressed('ArrowDown') || this.input.wasPressed('KeyS')) {
+    if (CO_OP && (this.input.wasPressed('ArrowDown') || this.input.wasPressed('KeyS'))) {
       this.titleOption = 1;
       soundEngine.playSfx('menuMove');
     }
@@ -949,7 +972,7 @@ export class LastStandGame {
     }
     this.updateView(dt);
     if (this.shakeTimer > 0) this.shakeTimer -= dt;
-    if (this.bossBannerTimer > 0) this.bossBannerTimer -= dt;
+    this.bossBannerTimer = Math.max(0, this.bossBannerTimer - dt);
     if (this.goArrowTimer > 0) this.goArrowTimer -= dt;
     if (this.challengeHintTimer > 0) this.challengeHintTimer -= dt;
 
@@ -1019,6 +1042,7 @@ export class LastStandGame {
       this.roadKeyGuardIndex = this.roadChallengeIndex;
       this.bossBannerText = 'ONE GUARD HAS THE KEY // WATCH THEIR BELTS, USE THE GUN';
       this.bossBannerTimer = 4;
+      this.bannerIsHint = true;
       soundEngine.playSfx('bossWarn');
     }
 
@@ -1075,6 +1099,8 @@ export class LastStandGame {
       this.enforceStageChallenges(p);
       if (p.z <= p.groundZ + 5) this.outOfFuel[p.slot] = false;
       if (p.riding) this.trackJump(p, dt);
+      else if (stage.mode !== 'plane') this.trackLeap(p, dt);
+      this.trackAir(p, dt);
       this.updateTurret(p, dt);
     }
 
@@ -1141,6 +1167,37 @@ export class LastStandGame {
     }
   }
 
+  // On foot: long jumps give stamina back
+  private trackLeap(p: Player, dt: number): void {
+    if (['swing', 'jetpack', 'fall', 'ko', 'hurt', 'land', 'mount'].includes(p.state)) {
+      p.airTime = 0;
+      return;
+    }
+    if (p.z > p.groundZ + 1) {
+      p.airTime += dt;
+      return;
+    }
+    if (p.airTime > 0.9 && p.stamina < 100) {
+      p.stamina = Math.min(100, p.stamina + 10 + p.airTime * 14);
+      if (p.stamina > 30) p.winded = false;
+      this.addFloater(p.x, p.y, p.z + 92, '+STAMINA', '#6eff3d', 0.9);
+    }
+    p.airTime = 0;
+  }
+
+  private trackAir(p: Player, dt: number): void {
+    const line = this.ribbons[p.slot];
+    p.landing = Math.max(0, p.landing - dt);
+    if (p.riding && p.z > p.groundZ + 3) {
+      line.push({ x: p.x - 44 * p.facing, y: p.y - p.z - 22 });
+      if (line.length > 30) line.shift();
+    } else if (line.length) line.splice(0, 2);
+  }
+
+  private addRing(p: Player, size: number): void {
+    this.rings.push({ x: p.x, y: p.y - p.groundZ, t: 0, color: p.gridColor, size });
+  }
+
   private trackJump(p: Player, dt: number): void {
     const height = p.z - p.groundZ;
     if (p.state === 'fall' || p.state === 'ko' || p.state === 'hurt') {
@@ -1150,6 +1207,7 @@ export class LastStandGame {
       return;
     }
     if (height > 1) {
+      if (p.airTime === 0) this.addRing(p, 120);
       p.airTime += dt;
       p.airPeak = Math.max(p.airPeak, p.z);
       return;
@@ -1162,7 +1220,15 @@ export class LastStandGame {
       p.boost = Math.min(100, p.boost + 8 + p.airPeak / 14 + p.airFlips * 8);
       const word = p.airPeak > 380 ? 'SKY HIGH' : p.airPeak > 220 ? 'BIG AIR' : 'JUMP';
       this.addFloater(p.x, p.y, p.z + 92, `${word} +${points}`, '#ffe600', p.airPeak > 220 ? 1.4 : 1);
-      if (p.airPeak > 220) this.spawnBurst(p.x, p.y, p.z, p.gridColor, 20);
+      p.landing = LANDING_TIME;
+      this.addRing(p, p.airPeak > 220 ? 260 : 170);
+      for (const at of [-40, 44]) this.spawnBurst(p.x + at, p.y, p.z + 2, '#cfd8e6', p.airPeak > 220 ? 9 : 5);
+      if (p.airPeak > 220) {
+        this.shakeTimer = 0.18;
+        this.shakeStrength = 5;
+        soundEngine.playSfx('heavyHit');
+        this.spawnBurst(p.x, p.y, p.z, p.gridColor, 16);
+      }
     }
     p.airTime = 0;
     p.airPeak = 0;
@@ -1189,7 +1255,9 @@ export class LastStandGame {
   private startPov(): void {
     if (!this.povPrompt) return;
     this.pov = new PovFight(this.currentStage(), this.povPrompt.kills, this.realm, this.difficulty);
-    this.pov.hint = this.hint('[K] / CLICK: GUN | [CTRL] DODGE SHOTS | [SPACE] JUMP BARRIERS', 'HOLD ATK | DODGE SHOTS | JUMP BARRIERS');
+    this.pov.hint = this.currentStage().mode === 'plane'
+      ? this.hint('CROSSHAIR ON THE ENEMY, THEN [K] | [W] [S] FLY UP / DOWN | [CTRL] DODGE', 'AIM WITH THE STICK, HOLD ATK | STICK UP / DOWN TO FLY OVER OR UNDER')
+      : this.hint('CROSSHAIR ON THE ENEMY, THEN [K] | [CTRL] DODGE | [SPACE] JUMP BARRIERS', 'AIM WITH THE STICK, HOLD ATK | DODGE SHOTS | JUMP BARRIERS');
     this.povShift = { t: 0, dir: 1 };
     this.povWave = this.povPrompt.wave;
     this.povPrompt = null;
@@ -1219,6 +1287,7 @@ export class LastStandGame {
       dt,
       {
         mx: alive ? inp.mx : 0,
+        my: alive ? inp.my : 0,
         fire: alive && (inp.touchLight || inp.heavy || inp.gunPressed || this.mouseLightQueued || this.mouseHeld),
         heavy: alive && (inp.discPressed || this.mouseHeavyQueued),
         dodge:
@@ -1253,11 +1322,17 @@ export class LastStandGame {
       soundEngine.playMusic('none');
       return;
     }
-    if (fight.done) this.povShift = { t: 0, dir: -1 };
+    if (fight.done) {
+      this.povShift = { t: 0, dir: -1 };
+      this.povFrom = this.players.map((p) => p.x);
+      this.particles = [];
+      this.floaters = [];
+    }
   }
 
   private updatePovShift(dt: number, shift: { t: number; dir: 1 | -1 }): void {
     shift.t += dt;
+    if (shift.dir < 0) this.arriveFromPov(Math.min(1, shift.t / POV_LEAVE));
     if (shift.t < (shift.dir > 0 ? POV_ENTER : POV_LEAVE)) return;
     this.povShift = null;
     if (shift.dir > 0) return;
@@ -1274,6 +1349,20 @@ export class LastStandGame {
       this.waveCleared = false;
       this.goArrowTimer = 2;
     }
+  }
+
+  // The fight covered ground: come back further down the road, still rolling in
+  private arriveFromPov(k: number): void {
+    const plane = this.currentStage().mode === 'plane';
+    const far = plane ? POV_FLIGHT : AMBUSH_TRAVEL;
+    const left = 1 - k;
+    for (const p of this.players) {
+      p.x = this.povFrom[p.slot] + far - 420 * left - 800 * left * left;
+      if (p.hp > 0) p.facing = 1;
+    }
+    const length = this.currentStage().length;
+    this.camX = Math.max(0, Math.min(length - this.viewW, this.players[0].x - this.viewW * 0.32));
+    for (const p of this.players) this.prevRoadX[p.slot] = this.lastSafeRoadX[p.slot] = this.toRoad(p.x, p.y);
   }
 
   private startRaceFinish(winner: Player): void {
@@ -1296,6 +1385,7 @@ export class LastStandGame {
       this.raceEnemyTimer = 0;
       this.bossBannerText = 'PATROL AHEAD';
       this.bossBannerTimer = 1.6;
+      this.bannerIsHint = false;
       soundEngine.playSfx('bossWarn');
     }
     this.raceEnemyTimer -= dt;
@@ -1429,7 +1519,24 @@ export class LastStandGame {
       p.vz = Math.min(0, p.vz);
     }
     p.y += (392 - p.y) * Math.min(1, dt * 5);
-    const roadX = this.toRoad(p.x, p.y) + p.vx * dt;
+    const from = this.toRoad(p.x, p.y);
+    let roadX = from + p.vx * dt;
+    let crashed = false;
+    for (const w of skywayWalls(c)) {
+      const edge = w.x - 34;
+      const beyond = w.x + 34;
+      const level = p.z + 40;
+      if (roadX <= edge || roadX >= beyond || level + 26 <= w.from || level - 30 >= w.to) continue;
+      if (from <= edge + 1) {
+        crashed = p.vx > 120;
+        roadX = edge;
+        if (crashed) p.vx = -240;
+      } else if (from >= beyond - 1) roadX = beyond;
+      else {
+        p.z = w.from < 0 ? w.to - 10 : w.from - 66;
+        p.vz = 0;
+      }
+    }
     p.x = this.fromRoad(roadX, p.y);
     p.groundZ = 0;
     this.prevRoadX[p.slot] = roadX;
@@ -1445,9 +1552,11 @@ export class LastStandGame {
       soundEngine.playSfx('powerup');
       this.addFloater(p.x, p.y, p.z + 96, '+FUEL', '#6eff3d', 1);
     });
-    if (p.invulnTimer <= 0 && (skywayMines(c, this.worldTime).some((m) => Math.abs(m.x - roadX) < 32 && Math.abs(m.z - middle) < 50) ||
-      skywayWalls(c).some((w) => Math.abs(w.x - roadX) < 34 && middle + 26 > w.from && middle - 30 < w.to))) {
-      this.damagePlayer(p, this.racing ? 7 : 12, 0);
+    const mined = skywayMines(c, this.worldTime).some((m) => Math.abs(m.x - roadX) < 32 && Math.abs(m.z - middle) < 50);
+    if (p.invulnTimer <= 0 && (mined || crashed)) {
+      this.damagePlayer(p, (mined ? 22 : 18) * (this.racing ? 0.6 : 1), 0);
+      p.vx = crashed ? -240 : 90;
+      if (crashed) this.showChallengeHint(p, 'SOLID WALL // FLY AROUND IT', '#ffe600');
       this.shakeTimer = 0.25;
       this.shakeStrength = 8;
       soundEngine.playSfx('heavyHit');
@@ -1708,11 +1817,12 @@ export class LastStandGame {
       this.spawnBurst(this.camX + this.cam.x + (Math.random() - 0.5) * 460, 392, 110 + Math.random() * 150, color, 26);
     }
     const hero = this.players.find((p) => p.hp > 0) ?? this.players[0];
+    if (this.racing) this.camX += Math.max(0, hero.x - this.viewW * 0.5 - this.camX) * Math.min(1, dt * 5);
     const leaving = mode === 'plane' && this.cineT > 2.6;
     const lift = mode === 'plane' ? 0 : 56;
     if (leaving) this.stepCamera(dt, this.viewW / 2, H / 2, 1);
     else this.stepCamera(dt, hero.x - this.camX + (this.twoPlayer ? 20 : 0), hero.y - lift, this.cineT < 0.8 ? 1.25 : mode === 'plane' ? 1.5 : 1.95, 3.6);
-    if (this.cineT > WIN_TIME || (this.cineT > 0.6 && this.input.wasPressed('Enter'))) this.finishStage();
+    if (this.cineT > WIN_TIME + (this.racing ? DISMOUNT + 0.4 : 0) || (this.cineT > 0.6 && this.input.wasPressed('Enter'))) this.finishStage();
   }
 
   private cheerWin(p: Player, time: number, dt: number): void {
@@ -1726,10 +1836,29 @@ export class LastStandGame {
       if (t < 1.1 && p.riding) return;
       p.tilt = 0;
       p.riding = false;
-      this.parked.push({ p, x: p.x, y: p.y });
+      this.parked.push({ p, x: p.x, y: p.y, t: 0 });
       soundEngine.playSfx('jump');
     }
-    if (this.racing) t -= 0.4;
+    const ride = this.parked.find((v) => v.p === p);
+    if (ride && ride.t < DISMOUNT) {
+      // Climb out of the seat, then drop down in front of the vehicle
+      ride.t += dt;
+      const k = Math.min(1, ride.t / DISMOUNT);
+      const seat = this.currentStage().mode === 'car' ? 22 : 34;
+      const out = Math.max(0, (k - 0.3) / 0.7);
+      p.state = 'jump';
+      p.sprinting = false;
+      p.x = ride.x - 6 + 92 * out;
+      p.y = ride.y + 16 * out;
+      p.z = k < 0.3 ? seat + 46 * (k / 0.3) : (seat + 46) * (1 - out) + Math.sin(Math.PI * out) * 62;
+      if (k >= 1) {
+        p.z = 0;
+        this.addRing(p, 90);
+        soundEngine.playSfx('punch');
+      }
+      return;
+    }
+    if (this.racing) t -= 1.1 + DISMOUNT - 0.7;
     if (t < 0.7) {
       p.state = 'walk';
       p.sprinting = true;
@@ -1847,6 +1976,7 @@ export class LastStandGame {
           this.doorOpening = true;
           this.doorOpenProgress = 0;
           this.doorGuardActive = false;
+          if (this.bannerIsHint) this.bossBannerTimer = 0;
           this.spawnBurst(p.x, p.y, 48, '#6eff3d', 22);
           this.addFloater(p.x, p.y, 102, 'UNLOCKING DOOR...', '#6eff3d', 1);
           soundEngine.playSfx('powerup');
@@ -2000,6 +2130,7 @@ export class LastStandGame {
     if (wave.isBossWave) {
       this.bossBannerText = wave.bossTitle || 'ROGUE CHAMPION';
       this.bossBannerTimer = 3.0;
+      this.bannerIsHint = false;
       [this.encounterVillainLine, this.encounterHeroLine] = BOSS_TALK[stage.id] ?? BOSS_TALK[1];
       soundEngine.playSfx('bossWarn');
       soundEngine.playMusic('boss');
@@ -2611,7 +2742,7 @@ export class LastStandGame {
 
     if (p.z > p.groundZ || p.vz > 0) {
       p.z += p.vz * dt;
-      p.vz -= 1250 * dt;
+      p.vz -= (racing && Math.abs(p.vz) < 220 ? 850 : 1250) * dt; // vehicles hang a little at the top
       if (p.vz <= 0 && p.z <= p.groundZ) {
         p.z = p.groundZ;
         p.vz = 0;
@@ -2688,8 +2819,8 @@ export class LastStandGame {
     }
 
     const speedMult =
-      mode === 'cycle' ? 0.78 : mode === 'car' ? 1.55 : mode === 'plane' ? 1.28 : 1;
-    const moveSpeed = (p.profile.speed + p.spdBonus) * speedMult * (p.sprinting ? 1.75 : p.hurry && mode === 'foot' ? 1.25 : 1);
+      mode === 'cycle' ? 0.78 : mode === 'car' ? 1.55 : mode === 'plane' ? 1.28 : 1.32;
+    const moveSpeed = (p.profile.speed + p.spdBonus) * speedMult * (p.sprinting ? 1.55 : p.hurry && mode === 'foot' ? 1.2 : 1);
     const flipCarry = p.state === 'dodge' ? p.facing * 240 : 0;
     p.vx = p.fling > 0 ? p.fling + inp.mx * 60 : inp.mx * moveSpeed + flipCarry;
     p.vy = inp.my * (moveSpeed * (mode === 'plane' ? 0.92 : 0.68));
@@ -2802,6 +2933,7 @@ export class LastStandGame {
 
   private updateSprint(p: Player, dt: number, wanted: boolean): void {
     p.sprinting = wanted && !p.winded && p.stamina > 0 && p.state !== 'hurt';
+    if (p.sprinting && p.z > p.groundZ + 1) return;
     if (p.sprinting) {
       p.stamina = Math.max(0, p.stamina - 26 * dt);
       if (p.stamina === 0) p.winded = true;
@@ -3172,6 +3304,7 @@ export class LastStandGame {
     if (e.dropsKey) {
       this.spawnPickup('key', e.x, e.y - 20);
       this.doorGuardActive = false;
+      if (this.bannerIsHint) this.bossBannerTimer = 0;
       for (const other of this.enemies) {
         if (other.id !== e.id && other.doorGuard && other.state !== 'dead') {
           other.hp = 0;
@@ -3961,7 +4094,8 @@ export class LastStandGame {
   }
 
   private spawnBurst(x: number, y: number, z: number, color: string, count: number): void {
-    for (let i = 0; i < count; i++) {
+    const room = Math.max(0, 260 - this.particles.length);
+    for (let i = 0; i < Math.min(count, room); i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 60 + Math.random() * 210;
       this.particles.push({
@@ -4011,6 +4145,8 @@ export class LastStandGame {
       pt.vz -= pt.gravity * dt;
     }
     this.particles = this.particles.filter((pt) => pt.life > 0);
+    for (const r of this.rings) r.t += dt * 2.6;
+    if (this.rings.length) this.rings = this.rings.filter((r) => r.t < 1);
   }
 
   private updateFloaters(dt: number): void {
@@ -4206,7 +4342,14 @@ export class LastStandGame {
     ctx.restore();
     ctx.fillStyle = '#cfd8ff';
     ctx.font = 'bold 14px monospace';
-    ctx.fillText(this.hint('[K] / CLICK: GUN   |   [CTRL]: DODGE SHOTS   |   [SPACE]: JUMP BARRIERS   |   [A] [D]: STEER', 'HOLD ATK TO SHOOT   |   DODGE SHOTS   |   JUMP BARRIERS   |   STICK STEERS'), W / 2, 356);
+    ctx.fillText('SHOTS FLY STRAIGHT: PUT THE CROSSHAIR ON THE ENEMY FIRST', W / 2, 356);
+    ctx.fillText(
+      this.currentStage().mode === 'plane'
+        ? this.hint('[A] [D]: AIM   |   [W] [S]: FLY OVER OR UNDER   |   [K] / CLICK: GUN   |   [CTRL]: DODGE', 'STICK: AIM AND FLY OVER OR UNDER   |   HOLD ATK TO SHOOT   |   DODGE SHOTS')
+        : this.hint('[A] [D]: AIM   |   [K] / CLICK: GUN   |   [CTRL]: DODGE SHOTS   |   [SPACE]: JUMP BARRIERS', 'STICK AIMS   |   HOLD ATK TO SHOOT   |   DODGE SHOTS   |   JUMP BARRIERS'),
+      W / 2,
+      382
+    );
     ctx.restore();
     this.clickZones.push({ x: W / 2 - 180, y: 262, w: 360, h: 64, action: () => this.startPov() });
   }
@@ -4237,14 +4380,13 @@ export class LastStandGame {
     ctx.fillText('5 SECTORS: ON-FOOT  //  BIKE  //  MAINFRAME  //  CAR  //  JET', W / 2, 192);
     ctx.restore();
 
-    const options = ['1 PLAYER ARCADE', '2 PLAYERS LOCAL CO-OP'];
+    const options = CO_OP && !this.controls.touch ? ['1 PLAYER ARCADE', '2 PLAYERS LOCAL CO-OP'] : ['PLAY'];
     options.forEach((label, idx) => {
-      if (idx === 1 && this.controls.touch) return;
       const selected = this.titleOption === idx;
       const bw = 340;
       const bh = 48;
       const bx = W / 2 - bw / 2;
-      const by = 248 + idx * 64;
+      const by = (options.length > 1 ? 248 : 280) + idx * 64;
 
       ctx.save();
       ctx.fillStyle = selected ? 'rgba(0, 245, 255, 0.2)' : 'rgba(10, 14, 34, 0.8)';
@@ -4298,7 +4440,7 @@ export class LastStandGame {
       W - 40
     );
     ctx.fillStyle = '#ff95e6';
-    if (!this.controls.touch) ctx.fillText(
+    if (CO_OP && !this.controls.touch) ctx.fillText(
       '2P CO-OP: P1 (WASD + F/X/H/R, Q swap, E aim, G vehicle/rope)  |  P2 (ARROWS + J/K/L/U, NUM 5 swap, 6 aim, 7 vehicle/rope)',
       W / 2,
       480,
@@ -4825,6 +4967,8 @@ export class LastStandGame {
       this.renderBackdrop(ctx, this.realm);
     }
     if (stage.mode === 'cycle' || stage.mode === 'car') drawDestination(ctx, stage, this.camX, W, this.time);
+    const pilot = this.players.find((p) => p.hp > 0) ?? this.players[0];
+    const lead = stage.mode === 'plane' ? pilot.x : this.toRoad(pilot.x, pilot.y);
     drawRoadChallenges(
       ctx,
       stage,
@@ -4834,7 +4978,8 @@ export class LastStandGame {
       this.camX,
       W,
       this.realm,
-      this.worldTime
+      this.worldTime,
+      lead
     );
     for (const f of this.flights) {
       if (!f) continue;
@@ -4843,7 +4988,7 @@ export class LastStandGame {
     for (const c of this.roadChallenges) {
       if (c.kind === 'skyway' && !this.flights.some((f) => f?.challenge === c)) for (const h of skywayFuel(c)) drawFuelCell(ctx, h, this.camX, W, this.worldTime);
     }
-    for (const v of this.parked) drawParked(ctx, v.p, v.x - this.camX, v.y, this.time, stage.mode);
+    for (const v of this.parked) drawParked(ctx, v.p, v.x - this.camX, v.y, this.time, stage.mode, Math.sin(Math.PI * Math.min(1, v.t / DISMOUNT)));
     this.renderEnemyAimWarnings(ctx);
 
     type RenderItem = { y: number; fn: () => void };
@@ -4864,21 +5009,39 @@ export class LastStandGame {
       items.push({ y: 0, fn: () => drawRoadPortal(ctx, portal, this.camX, W, this.time, stage.mode !== 'plane', inside) });
       items.push({ y: 9999, fn: () => drawRoadPortalFront(ctx, portal, this.camX, W) });
     }
-    for (const b of this.skyBlocks) items.push({ y: 0, fn: () => drawSkyBlock(ctx, b, this.camX, W, this.worldTime) });
+    for (const b of this.skyBlocks) items.push({ y: 0, fn: () => drawSkyBlock(ctx, b, this.camX, W, this.worldTime, lead) });
     for (const c of this.roadChallenges) {
-      for (const lane of c.lanes ?? []) items.push({ y: LANES[lane][1] - 8, fn: () => drawBlock(ctx, c, lane, this.camX, W) });
+      for (const lane of c.lanes ?? []) items.push({ y: LANES[lane][1] - 8, fn: () => drawBlock(ctx, c, lane, this.camX, W, this.worldTime, lead) });
     }
     for (const pr of this.projectiles) {
       items.push({ y: pr.y + 1, fn: () => drawProjectile(ctx, pr, this.camX, this.time) });
     }
 
+    for (const r of this.rings) {
+      const k = 1 - r.t;
+      ctx.globalAlpha = k;
+      ctx.strokeStyle = r.color;
+      ctx.lineWidth = 1 + 5 * k;
+      ctx.beginPath();
+      ctx.ellipse(r.x - this.camX, r.y, r.size * (0.3 + r.t), r.size * 0.22 * (0.3 + r.t), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    for (const p of this.players) drawRibbon(ctx, this.ribbons[p.slot], this.camX, p.gridColor);
+
     items.sort((a, b) => a.y - b.y);
     for (const it of items) it.fn();
     drawGatePosts(ctx, this.roadChallenges, this.camX, W);
+    if (!this.bossBannerTimer) {
+      const { x: cx, y: cy, z } = this.view;
+      const { left, top, unit } = this.page;
+      drawRoadLabel(ctx, this.roadChallenges[this.roadChallengeIndex], this.doorOpening ? this.doorOpenProgress : 0, this.camX, W, (x, y, half) =>
+        this.controls.covers(left + ((x - cx) * z + W / 2) * unit, top + ((y + this.camY - cy) * z + H / 2) * unit, half * z * unit)
+      );
+    }
 
     for (const pt of this.particles) {
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+      ctx.globalAlpha = Math.max(0, Math.min(1, pt.life / pt.maxLife));
       ctx.fillStyle = pt.color;
       ctx.fillRect(
         pt.x - this.camX - pt.size / 2,
@@ -4886,8 +5049,8 @@ export class LastStandGame {
         pt.size,
         pt.size
       );
-      ctx.restore();
     }
+    ctx.globalAlpha = 1;
 
     for (const hit of this.impacts) drawImpact(ctx, hit.x - this.camX, hit.y, hit.t, hit.color, hit.big);
 
@@ -4927,12 +5090,12 @@ export class LastStandGame {
       ctx.restore();
     }
 
-    if (this.goArrowTimer > 0 && Math.floor(this.time * 6) % 2 === 0) {
+    if (this.goArrowTimer > 0 && !(this.controls.touch && this.bossBannerTimer) && Math.floor(this.time * 6) % 2 === 0) {
       ctx.save();
       ctx.fillStyle = '#6eff3d';
       ctx.font = '900 32px monospace';
-      ctx.textAlign = 'right';
-      ctx.fillText('GO  ==>', W - 36, 175);
+      ctx.textAlign = this.controls.touch ? 'center' : 'right';
+      ctx.fillText('GO  ==>', this.controls.touch ? W / 2 : W - 36, this.controls.touch ? 164 : 175);
       ctx.restore();
     }
 
@@ -4960,11 +5123,13 @@ export class LastStandGame {
     if (this.bossBannerTimer > 0) {
       ctx.save();
       ctx.fillStyle = 'rgba(255, 43, 214, 0.22)';
-      ctx.fillRect(0, 185, W, 68);
+      const touch = this.controls.touch;
+      if (touch) ctx.fillRect(0, 98, W, 34);
+      else ctx.fillRect(0, 185, W, 68);
       ctx.fillStyle = '#ffe600';
-      ctx.font = `900 ${this.doorGuardActive ? 20 : 28}px monospace`;
+      ctx.font = `900 ${this.bannerIsHint ? 20 : touch ? 24 : 28}px monospace`;
       ctx.textAlign = 'center';
-      ctx.fillText(`${this.doorGuardActive ? '' : 'WARNING // '}${this.bossBannerText}`, W / 2, 228);
+      ctx.fillText(`${this.bannerIsHint ? '' : 'WARNING // '}${this.bossBannerText}`, W / 2, touch ? 122 : 228, touch ? W - 480 : W - 60);
       ctx.restore();
     }
 
@@ -5008,7 +5173,17 @@ export class LastStandGame {
       this.drawArrival(ctx, p);
       return;
     }
+    const ride = this.parked.find((v) => v.p === p);
+    const inside = mode === 'car' && ((ride && ride.t < DISMOUNT * 0.42) || (p.state === 'mount' && p.stateTimer < 0.2));
+    ctx.save();
+    if (inside) {
+      // Still behind the bodywork: show only what is above the roof line
+      ctx.beginPath();
+      ctx.rect(p.x - this.camX - 90, -2000, 180, 2000 + (ride ? ride.y : p.y - p.groundZ) - 58 * RIDE_SCALE);
+      ctx.clip();
+    }
     drawPlayer(ctx, p, this.camX, this.time, p.state === 'mount' ? mode : this.modeOf(p));
+    ctx.restore();
     if (p.state === 'land') {
       const t = 1 - p.stateTimer / 0.7;
       ctx.save();

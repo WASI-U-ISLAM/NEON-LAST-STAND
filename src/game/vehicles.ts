@@ -1,5 +1,5 @@
 import { quality } from './quality';
-import { drawRider, FighterLook, glowLine, strokeGlow } from './characters';
+import { drawHead, drawRider, FighterLook, glowLine, strokeGlow } from './characters';
 
 function mix(a: string, b: string, t: number): string {
   const p = (c: string, i: number) => parseInt(c.slice(1 + i * 2, 3 + i * 2), 16);
@@ -12,6 +12,7 @@ export interface VehicleLook {
   accent: string; // #rrggbb
   style: number;
   hit: boolean;
+  airborne?: boolean; // its shadow is then drawn on the road instead
 }
 
 export const WHEEL_R = 26;
@@ -118,7 +119,7 @@ function gloss(ctx: CanvasRenderingContext2D, top: number, bottom: number, hit: 
   return g;
 }
 
-function groundGlow(ctx: CanvasRenderingContext2D, half: number, glow: string): void {
+export function groundGlow(ctx: CanvasRenderingContext2D, half: number, glow: string): void {
   ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
   ctx.beginPath();
   ctx.ellipse(0, 1, half, 6, 0, 0, Math.PI * 2);
@@ -287,14 +288,14 @@ const BIKES: BikeBody[] = [
 ];
 const BIKE_FRONT = [46, 46, 48, 60];
 
-export function drawSportsCar(ctx: CanvasRenderingContext2D, look: VehicleLook, time: number, boost = false, turret?: Turret): void {
+export function drawSportsCar(ctx: CanvasRenderingContext2D, look: VehicleLook, time: number, boost = false, turret?: Turret, driver: FighterLook | null = null, open = 0): void {
   const { hit } = look;
   const c = CARS[look.style % CARS.length];
   const glow = hit ? '#ffffff' : look.paint;
   const accent = hit ? '#ffffff' : look.accent;
   const dark = hit ? '#ffffff' : '#0c111c';
   ctx.save();
-  groundGlow(ctx, 98, glow);
+  if (!look.airborne) groundGlow(ctx, 98, glow);
   thruster(ctx, c.cage ? -74 : -94, c.cage ? -36 : -24, (boost ? 74 : 26) + Math.sin(time * 50) * 6, boost ? 8 : 5, boost ? '#ff9500' : glow);
   if (turret) drawTurret(ctx, TURRET_MOUNT.car, turret, glow);
   if (c.spoiler) panel(ctx, c.spoiler, dark);
@@ -309,39 +310,51 @@ export function drawSportsCar(ctx: CanvasRenderingContext2D, look: VehicleLook, 
   hublessWheel(ctx, 56, glow, time, hit);
 
   const [hx, hy] = c.head;
-  const helmet = ctx.createRadialGradient(hx - 3, hy - 4, 1, hx, hy, 12);
-  helmet.addColorStop(0, hit ? '#ffffff' : '#8fa0c2');
-  helmet.addColorStop(1, dark);
-  const driver = () => {
-    ctx.fillStyle = helmet;
-    ctx.beginPath();
-    ctx.arc(hx, hy, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = accent;
-    ctx.fillRect(hx + 1.5, hy - 3, 8.5, 3.6);
+  const head = () => {
+    if (!driver) return;
+    ctx.save();
+    ctx.translate(hx, hy - (c.cage ? 2 : 1));
+    ctx.scale(0.86, 0.86);
+    drawHead(ctx, driver, 0, 0, 0.1);
+    ctx.restore();
   };
   panel(ctx, c.shell, gloss(ctx, -80, -12, hit));
   if (c.blower) {
     panel(ctx, c.blower, dark);
     neon(ctx, 'M42,-69 L59,-69', accent, 1.6);
   }
-  if (c.cage) driver();
+  if (c.cage) head();
   const glass = ctx.createLinearGradient(-30, -78, 30, -56);
   glass.addColorStop(0, '#05080f');
   glass.addColorStop(0.6, '#14304c');
   glass.addColorStop(1, hit ? '#ffffff' : mix(look.paint, '#0a1424', 0.3));
-  ctx.fillStyle = glass;
-  ctx.fill(path(c.glass));
   if (!c.cage) {
-    ctx.save();
-    ctx.clip(path(c.glass));
-    ctx.globalAlpha = 0.8;
-    driver();
-    ctx.restore();
+    if (open > 0) {
+      ctx.fillStyle = '#04060c';
+      ctx.fill(path(c.glass));
+      ctx.save();
+      ctx.translate(-36, -64);
+      ctx.rotate(-0.95 * open);
+      ctx.translate(36, 64);
+    }
+    ctx.fillStyle = glass;
+    ctx.fill(path(c.glass));
+    if (driver && open <= 0) {
+      ctx.save();
+      ctx.clip(path(c.glass));
+      head();
+      ctx.globalAlpha *= 0.22;
+      ctx.fillStyle = glass;
+      ctx.fill(path(c.glass));
+      ctx.restore();
+    }
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
     ctx.lineWidth = 1.1;
     ctx.stroke(path(c.glass));
+    if (open > 0) ctx.restore();
   } else {
+    ctx.fillStyle = glass;
+    ctx.fill(path(c.glass));
     pipe(ctx, c.cage, hit ? '#ffffff' : '#7484a4', 3.6);
     neon(ctx, 'M-24,-84 L12,-84', '#ffffff', 3);
   }
@@ -370,7 +383,7 @@ export function drawBike(
   const accent = hit ? '#ffffff' : look.accent;
   const steel = hit ? '#ffffff' : '#51607f';
   ctx.save();
-  groundGlow(ctx, 76, glow);
+  if (!look.airborne) groundGlow(ctx, 76, glow);
   thruster(ctx, style === 3 ? -86 : -66, style === 3 ? -15 : -28, (boost ? 62 : 20) + Math.sin(time * 50) * 5, boost ? 7 : 4, boost ? '#ff9500' : glow);
   if (turret) drawTurret(ctx, TURRET_MOUNT.bike, turret, glow);
   hublessWheel(ctx, -46, glow, time, hit);
@@ -396,7 +409,8 @@ export function drawBike(
     ctx.save();
     ctx.translate(-14, style === 3 ? -52 : -50);
     ctx.scale(0.86, 0.86);
-    drawRider(ctx, rider, style === 3 ? -1.4 : boost ? 1 : 0, strike);
+    if (look.airborne) ctx.translate(2, -5);
+    drawRider(ctx, rider, style === 3 ? -1.4 : look.airborne ? -0.7 : boost ? 1 : 0, strike);
     ctx.restore();
   }
   neon(ctx, b.glow, glow, 2);

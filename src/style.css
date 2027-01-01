@@ -78,8 +78,8 @@ body {
 }
 
 .pad {
-  --size: calc(var(--s) * 100vh);
-  --size: calc(var(--s) * 100dvh);
+  --size: calc(var(--s) * min(100vh, 560px));
+  --size: calc(var(--s) * min(100dvh, 560px));
   position: absolute;
   width: var(--size);
   height: var(--size);

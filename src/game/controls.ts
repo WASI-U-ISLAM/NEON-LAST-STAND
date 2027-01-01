@@ -12,19 +12,22 @@ interface Spot {
 type Layout = Record<TouchId, Spot>;
 
 const DEFAULT_LAYOUT: Layout = {
-  stick: { x: 0.13, y: 0.73, s: 0.38 },
-  light: { x: 0.905, y: 0.8, s: 0.21 },
-  jump: { x: 0.785, y: 0.86, s: 0.18 },
-  heavy: { x: 0.93, y: 0.55, s: 0.15 },
-  gun: { x: 0.81, y: 0.62, s: 0.16 },
-  dodge: { x: 0.675, y: 0.88, s: 0.14 },
-  boost: { x: 0.695, y: 0.67, s: 0.14 },
-  special: { x: 0.83, y: 0.39, s: 0.13 },
-  action: { x: 0.93, y: 0.32, s: 0.14 },
-  aim: { x: 0.725, y: 0.47, s: 0.115 },
-  pause: { x: 0.62, y: 0.075, s: 0.11 },
-  zoom: { x: 0.54, y: 0.075, s: 0.11 },
+  stick: { x: 0.13, y: 0.73, s: 0.28 },
+  light: { x: 0.905, y: 0.8, s: 0.18 },
+  jump: { x: 0.785, y: 0.86, s: 0.155 },
+  heavy: { x: 0.93, y: 0.55, s: 0.13 },
+  gun: { x: 0.81, y: 0.62, s: 0.14 },
+  dodge: { x: 0.675, y: 0.88, s: 0.125 },
+  boost: { x: 0.695, y: 0.67, s: 0.125 },
+  special: { x: 0.83, y: 0.39, s: 0.115 },
+  action: { x: 0.93, y: 0.32, s: 0.125 },
+  aim: { x: 0.725, y: 0.47, s: 0.105 },
+  pause: { x: 0.62, y: 0.075, s: 0.1 },
+  zoom: { x: 0.54, y: 0.075, s: 0.1 },
 };
+const TOP_ROW: TouchId[] = ['pause', 'zoom'];
+// Phones fill this box; on tablets the buttons stay this size, near the thumbs
+const REACH = { w: 1180, h: 560 };
 const defaultLayout = (): Layout => JSON.parse(JSON.stringify(DEFAULT_LAYOUT)) as Layout;
 const LABELS: Record<TouchId, string> = {
   stick: '', light: 'ATK', jump: 'JUMP', heavy: 'DISC', gun: 'GUN', dodge: 'DODGE', boost: 'RUN', special: 'SURGE', action: 'ACT', aim: 'AIM', pause: 'II', zoom: 'ZOOM',
@@ -64,7 +67,7 @@ const write = (key: string, value: unknown): void => {
 export interface TouchContext {
   show: boolean; // the game is running, not a menu
   back: boolean; // a menu that can be left
-  mode: 'foot' | 'ride' | 'plane' | 'pov';
+  mode: 'foot' | 'ride' | 'plane' | 'pov' | 'povjet';
   act: boolean; // the action button would do something right now
 }
 
@@ -129,9 +132,12 @@ export class Controls {
     shell.append(this.backButton, this.rotate);
 
     this.place();
-    window.addEventListener('resize', () => this.checkRotation());
+    window.addEventListener('resize', () => {
+      this.place();
+      this.checkRotation();
+    });
     this.keepSafariStill(shell);
-    for (const type of ['touchend', 'touchcancel', 'touchmove'] as const) window.addEventListener(type, (e) => this.dropLifted(e), { capture: true, passive: true });
+    for (const type of ['touchstart', 'touchend', 'touchcancel', 'touchmove'] as const) window.addEventListener(type, (e) => this.dropLifted(e), { capture: true, passive: true });
     for (const type of ['blur', 'pagehide', 'orientationchange']) window.addEventListener(type, () => this.dropAll());
     document.addEventListener('visibilitychange', () => this.dropAll());
     window.addEventListener('pointerdown', (e) => this.use(e.pointerType !== 'mouse'), true);
@@ -177,9 +183,31 @@ export class Controls {
     });
   }
 
+  private spotOf(id: TouchId): { x: number; y: number } {
+    const { x, y } = this.layout[id];
+    if (TOP_ROW.includes(id)) return { x, y };
+    const fx = Math.min(1, REACH.w / window.innerWidth);
+    const fy = Math.min(1, REACH.h / window.innerHeight);
+    return { x: x < 0.5 ? x * fx : 1 - (1 - x) * fx, y: 1 - (1 - y) * fy };
+  }
+
+  private moveTo(id: TouchId, x: number, y: number): void {
+    const spot = this.layout[id];
+    if (TOP_ROW.includes(id)) {
+      spot.x = x;
+      spot.y = y;
+      return;
+    }
+    const fx = Math.min(1, REACH.w / window.innerWidth);
+    const fy = Math.min(1, REACH.h / window.innerHeight);
+    spot.x = x < 0.5 ? Math.min(0.499, x / fx) : Math.max(0.5, 1 - (1 - x) / fx);
+    spot.y = 1 - (1 - y) / fy;
+  }
+
   private place(): void {
     for (const id of Object.keys(this.layout) as TouchId[]) {
-      const { x, y, s } = this.layout[id];
+      const { s } = this.layout[id];
+      const { x, y } = this.spotOf(id);
       const st = this.pads[id].style;
       st.left = `${x * 100}%`;
       st.top = `${y * 100}%`;
@@ -198,19 +226,32 @@ export class Controls {
     this.backButton.hidden = !(this.touch && c.back) || this.editing;
     if (!c.show) this.input.releaseButtons();
     else if (this.pads.boost.classList.contains('down')) this.input.setTouch('boost', true);
+    const pov = c.mode === 'pov' || c.mode === 'povjet';
     const hide: Partial<Record<TouchId, boolean>> = this.editing
       ? {}
       : {
-          jump: c.mode === 'plane',
-          zoom: c.mode === 'pov',
-          boost: c.mode === 'plane' || c.mode === 'pov',
-          action: c.mode === 'plane' || c.mode === 'pov',
-          aim: c.mode === 'pov',
-          special: c.mode === 'pov',
+          jump: c.mode === 'plane' || c.mode === 'povjet',
+          zoom: pov,
+          boost: c.mode === 'plane' || pov,
+          action: c.mode === 'plane' || pov,
+          aim: pov,
+          special: pov,
         };
     for (const id of Object.keys(this.pads) as TouchId[]) this.pads[id].hidden = !!hide[id];
     this.pads.boost.textContent = c.mode === 'ride' ? 'BOOST' : 'RUN';
     this.pads.action.classList.toggle('ready', c.act && !this.editing);
+  }
+
+  // True when a visible button lies over this spot, in page pixels
+  public covers(x: number, y: number, half: number): boolean {
+    if (!this.touch || !this.running) return false;
+    const r = this.root.getBoundingClientRect();
+    return (Object.keys(this.layout) as TouchId[]).some((id) => {
+      if (this.pads[id].hidden) return false;
+      const spot = this.spotOf(id);
+      const size = (this.layout[id].s * Math.min(REACH.h, window.innerHeight)) / 2;
+      return Math.abs(r.left + spot.x * r.width - x) < size + half && Math.abs(r.top + spot.y * r.height - y) < size + 7;
+    });
   }
 
   private share(e: PointerEvent): { x: number; y: number } {
@@ -229,7 +270,7 @@ export class Controls {
   }
 
   private wire(id: TouchId, el: HTMLElement): void {
-    let finger = -1;
+    let finger: number | null = null; // Safari also hands out negative ids
     let grab = { x: 0, y: 0 };
     const steer = (e: PointerEvent) => {
       const r = el.getBoundingClientRect();
@@ -248,7 +289,7 @@ export class Controls {
     };
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      if (finger >= 0) drop();
+      drop();
       finger = e.pointerId;
       try {
         el.setPointerCapture(finger);
@@ -258,7 +299,8 @@ export class Controls {
       if (this.editing) {
         this.select(id);
         const at = this.share(e);
-        grab = { x: at.x - this.layout[id].x, y: at.y - this.layout[id].y };
+        const spot = this.spotOf(id);
+        grab = { x: at.x - spot.x, y: at.y - spot.y };
         return;
       }
       if (id === 'stick') steer(e);
@@ -274,14 +316,13 @@ export class Controls {
       if (this.editing) {
         const clamp = (v: number) => Math.max(0.04, Math.min(0.96, v));
         const at = this.share(e);
-        this.layout[id].x = clamp(at.x - grab.x);
-        this.layout[id].y = clamp(at.y - grab.y);
+        this.moveTo(id, clamp(at.x - grab.x), clamp(at.y - grab.y));
         this.place();
       } else if (id === 'stick') steer(e);
     });
     const drop = () => {
-      if (finger < 0) return;
-      finger = -1;
+      if (finger === null) return;
+      finger = null;
       if (id === 'stick') {
         this.nub.style.transform = '';
         this.input.setStick(0, 0);
