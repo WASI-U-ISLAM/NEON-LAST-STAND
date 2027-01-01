@@ -1,11 +1,14 @@
 import { soundEngine } from '../audio/soundEngine';
-import { addScore, loadSave, SaveData, writeSave } from './save';
+import { addScore, keepRun, loadSave, RunSave, SaveData, SavedSpot, writeSave } from './save';
 import { drawSpecial, SPECIAL_LABEL, SPECIAL_TIME } from './specials';
 import { InputManager } from './input';
 import { PovFight } from './pov';
 import {
   Anchor,
+  AUTO_STEP,
   blockByLedge,
+  drawApronGaps,
+  GATE_HALF,
   buildPortals,
   buildRoadChallenges,
   chasmAnchors,
@@ -231,6 +234,9 @@ export class LastStandGame {
   private parked: { p: Player; x: number; y: number; t: number }[] = [];
   private povShift: { t: number; dir: 1 | -1 } | null = null;
   private camY = 0;
+  private savedMark = '';
+  private saveNote = { text: '', until: 0 };
+  private quitAsked = false;
   private mouseScreen = { x: 0, y: 0, active: false };
   private challengeHintTimer = 0;
   private encounterHeroLine = '';
@@ -302,8 +308,8 @@ export class LastStandGame {
     this.controls.onPause = () => this.pauseGame();
     this.playerNames[0] = this.saved.name;
     this.charIndices[0] = this.saved.fighter;
-    this.customizeOptions = this.saved.options.map((v, i) => v % (GARAGE.find((row) => row.opt === i)?.names.length ?? 1));
-    this.difficulty = this.difficultyOption = this.saved.run?.difficulty ?? 1;
+    this.customizeOptions = this.validOptions(this.saved.options);
+    this.difficulty = this.difficultyOption = this.saved.saves[0]?.difficulty ?? 1;
     quality.onChange = () => this.updateViewportSize();
     document.addEventListener('visibilitychange', () => {
       soundEngine.setHidden(document.hidden);
@@ -498,33 +504,112 @@ export class LastStandGame {
 
   private openCampaign(id: number): void {
     this.runId = id;
+    this.savedMark = '';
     this.sessionDefeated = 0;
     this.oldBest = this.saved.highScore;
     this.beaten = false;
     navigator.storage?.persist?.().catch(() => {});
   }
 
-  private continueRun(): void {
-    const run = this.saved.run;
-    if (!run) return;
+  private continueRun(run: RunSave): void {
     this.openCampaign(run.id);
+    this.twoPlayer = false;
+    this.playerNames[0] = run.name;
+    this.charIndices[0] = run.fighter;
+    this.customizeOptions = this.validOptions(run.options);
     this.difficulty = this.difficultyOption = run.difficulty;
-    const p = this.createPlayer(0, FIGHTERS[this.charIndices[0]]);
+    const p = this.createPlayer(0, FIGHTERS[run.fighter]);
     for (const k of RUN_STATS) if (Number.isFinite(run.stats[k])) p[k] = run.stats[k];
     p.lives = Math.max(1, Math.min(3, p.lives));
     this.players = [p];
     this.beginStage(run.stage);
+    if (run.spot) this.returnTo(p, JSON.parse(JSON.stringify(run.spot)) as SavedSpot);
+    this.savedMark = this.progressMark();
   }
 
-  private saveRun(stage: number): void {
+  private validOptions(options: number[]): number[] {
+    return options.map((v, i) => v % (GARAGE.find((row) => row.opt === i)?.names.length ?? 1));
+  }
+
+  private returnTo(p: Player, spot: SavedSpot): void {
+    const stage = this.currentStage();
+    const plane = stage.mode === 'plane';
+    this.roadChallenges = spot.challenges;
+    this.portals = spot.portals;
+    this.patrols = spot.patrols;
+    this.skyBlocks = spot.blocks;
+    this.realm = spot.realm;
+    this.waveIndex = Math.max(0, Math.min(Math.max(0, stage.waves.length - 1), spot.wave));
+    this.ambushIndex = spot.ambush;
+    this.roadChallengeIndex = spot.next;
+    this.stageTime = spot.time;
+    this.stageHurt = spot.hurt;
+    p.y = spot.y;
+    p.hp = spot.hp > 0 ? Math.min(p.maxHp, spot.hp) : p.maxHp;
+    p.keys = spot.keys;
+    const x = Math.max(60, Math.min(stage.length - 60, spot.x));
+    this.camX = Math.max(0, Math.min(stage.length - this.viewW, x - this.leadAt));
+    p.x = plane ? x : this.fromRoad(x, p.y);
+    if (!plane) for (let i = 0; i < 6; i++) {
+      this.camX = Math.max(0, Math.min(stage.length - this.viewW, p.x - this.leadAt));
+      p.x = this.fromRoad(x, p.y);
+    }
+    p.groundZ = plane ? 0 : groundHeight(this.roadChallenges, x);
+    p.z = p.groundZ;
+    this.prevRoadX[p.slot] = this.lastSafeRoadX[p.slot] = plane ? p.x : x;
+  }
+
+  private currentSpot(p: Player): SavedSpot {
+    const stage = this.currentStage();
+    const plane = stage.mode === 'plane';
+    const fighting = this.waveSpawned && !this.waveCleared;
+    const wave = stage.waves[this.waveIndex];
+    let x = plane ? p.x : this.lastSafeRoadX[p.slot];
+    if (fighting && wave) {
+      x = Math.min(x, wave.lockX - 90);
+      for (const c of this.roadChallenges) if (Math.abs(c.x - x) < c.half + 40 && c.kind !== 'construction') x = c.x - c.half - 60;
+    }
+    return {
+      x,
+      y: p.y,
+      hp: p.hp,
+      keys: p.keys,
+      realm: this.realm,
+      wave: this.waveIndex,
+      ambush: Math.max(0, this.ambushIndex - Number((this.pov || this.povPrompt) && this.racing)),
+      next: this.roadChallengeIndex,
+      time: this.stageTime,
+      hurt: this.stageHurt,
+      challenges: this.roadChallenges.map((c, i) => (this.doorOpening && i === this.roadChallengeIndex ? { ...c, cleared: true } : c)),
+      portals: this.portals.map((q) => ({ ...q, open: 0 })),
+      patrols: this.patrols,
+      blocks: this.skyBlocks,
+    };
+  }
+
+  // Only the player saves a game; scores look after themselves
+  private saveGame(): void {
     const p = this.players[0];
-    this.saved.run = {
+    const cleared = this.menuFrom === 'shop' || this.menuFrom === 'cutscene' || this.raceFinishTimer > 0;
+    this.persistSave();
+    const ok = keepRun(this.saved, {
       id: this.runId,
-      stage,
+      name: p.name,
+      fighter: this.charIndices[0],
+      options: [...this.customizeOptions],
+      stage: this.stageIndex + Number(cleared),
       difficulty: this.difficulty,
       stats: Object.fromEntries(RUN_STATS.map((k) => [k, p[k]])),
-    };
-    writeSave(this.saved);
+      spot: cleared ? null : JSON.parse(JSON.stringify(this.currentSpot(p))) as SavedSpot,
+    });
+    this.savedMark = ok ? this.progressMark() : '';
+    this.saveNote = { text: ok ? `SAVED: ${p.name}` : 'THIS BROWSER BLOCKS SAVING', until: this.time + 2.5 };
+    soundEngine.playSfx(ok ? 'levelUp' : 'hurt');
+  }
+
+  private progressMark(): string {
+    const p = this.players[0];
+    return p ? [this.runId, this.stageIndex, Math.round(p.x), p.score, p.bits, this.menuFrom === 'shop'].join() : '';
   }
 
   private startCampaign(): void {
@@ -634,7 +719,6 @@ export class LastStandGame {
       p.invulnTimer = 1.0;
     });
 
-    this.saveRun(idx);
     this.screen = 'stage_intro';
     this.stageIntroTimer = 1.9;
     this.warmUp = true;
@@ -670,6 +754,7 @@ export class LastStandGame {
       this.input.setTextEntryEnabled(false);
       this.nameEditing = false;
       this.pauseIndex = 0;
+      this.quitAsked = false;
       this.menuFrom = this.screen;
       this.screen = 'paused';
       soundEngine.playSfx('menuMove');
@@ -684,6 +769,7 @@ export class LastStandGame {
   private pauseGame(): void {
     if (this.screen !== 'playing') return;
     this.pauseIndex = 0;
+    this.quitAsked = false;
     this.menuFrom = 'playing';
     this.screen = 'paused';
     soundEngine.playSfx('menuMove');
@@ -774,23 +860,24 @@ export class LastStandGame {
     }
   }
 
-  private titleOptions(): { label: string; run: () => void }[] {
+  private titleOptions(): { label: string; note?: string; run: () => void }[] {
     const fresh = () => {
       if (this.controls.touch && document.fullscreenEnabled && !document.fullscreenElement) this.toggleFullscreen();
       this.charReady = [false, false];
       this.screen = 'difficulty';
       soundEngine.playMusic('title');
     };
-    const run = this.saved.run;
-    if (!run) return [{ label: 'PLAY', run: fresh }];
+    const saves = this.saved.saves;
+    if (!saves.length) return [{ label: 'PLAY', run: fresh }];
     return [
-      {
-        label: `CONTINUE // SECTOR 0${run.stage + 1}`,
+      ...saves.map((save) => ({
+        label: `CONTINUE: ${save.name}`,
+        note: `SECTOR 0${save.stage + 1}  //  SCORE ${Math.round(save.stats.score ?? 0).toLocaleString('en-US')}`,
         run: () => {
           if (this.controls.touch && document.fullscreenEnabled && !document.fullscreenElement) this.toggleFullscreen();
-          this.continueRun();
+          this.continueRun(save);
         },
-      },
+      })),
       { label: 'NEW GAME', run: fresh },
     ];
   }
@@ -938,8 +1025,12 @@ export class LastStandGame {
 
   private pauseOptions(): { label: string; run: () => void }[] {
     const inGame = !['title', 'difficulty', 'char_select', 'customize', 'story', 'shop'].includes(this.menuFrom);
+    const last = this.stageIndex === STAGES.length - 1;
+    const canSave =
+      (['playing', 'encounter', 'stage_intro', 'shop'].includes(this.menuFrom) || (this.menuFrom === 'cutscene' && !last)) && this.players.some((p) => p.hp > 0 || p.lives > 0);
     const list = [
       { label: inGame ? 'RESUME MISSION' : 'BACK', run: () => this.closeSettings() },
+      ...(canSave ? [{ label: this.time < this.saveNote.until ? this.saveNote.text : 'SAVE GAME', run: () => this.saveGame() }] : []),
       { label: soundEngine.isUserMuted() ? 'AUDIO: MUTED' : 'AUDIO: ON', run: () => void soundEngine.toggleUserMute() },
       { label: `GAME SPEED: ${quality.speed}`, run: () => void quality.cycleSpeed() },
       { label: `GRAPHICS: ${quality.graphics}`, run: () => void quality.cycleGraphics() },
@@ -949,8 +1040,12 @@ export class LastStandGame {
       list.push({ label: document.fullscreenElement ? 'EXIT FULL SCREEN' : 'FULL SCREEN', run: () => this.toggleFullscreen() });
     if (inGame)
       list.push({
-        label: 'QUIT TO TITLE',
+        label: this.quitAsked ? 'NOT SAVED! QUIT ANYWAY?' : 'QUIT TO TITLE',
         run: () => {
+          if (canSave && !this.quitAsked && this.savedMark !== this.progressMark()) {
+            this.quitAsked = true;
+            return;
+          }
           this.persistSave();
           this.screen = 'title';
           soundEngine.playMusic('title');
@@ -1013,7 +1108,6 @@ export class LastStandGame {
             p.lives = Math.min(3, p.lives + 1);
           }
         }
-        this.saveRun(this.stageIndex + 1);
       } else {
         soundEngine.playSfx('hurt');
       }
@@ -1402,7 +1496,7 @@ export class LastStandGame {
     if (height > 1) {
       if (p.airTime === 0) this.addRing(p, 120);
       p.airTime += dt;
-      p.airPeak = Math.max(p.airPeak, p.z);
+      p.airPeak = Math.max(p.airPeak, height);
       return;
     }
     if (p.airTime > 0.3) {
@@ -2221,7 +2315,7 @@ export class LastStandGame {
           roadX = from <= left ? left : right;
           this.showChallengeHint(
             p,
-            isRoadEnd(c) ? (this.waitForFight(p) ? 'CLEAR THE ENEMIES FIRST' : 'TOO WIDE TO JUMP // PRESS [G]') : 'BROKEN GAP // JUMP! (PRESS AGAIN TO DOUBLE JUMP)',
+            isRoadEnd(c) ? (this.waitForFight(p) ? 'CLEAR THE ENEMIES FIRST' : 'TOO WIDE TO JUMP // PRESS [G]') : this.racing ? 'BROKEN ROAD // JUMP TWICE OR BOOST + JUMP' : 'BROKEN ROAD // JUMP TWICE OR RUN + JUMP',
             '#ffe600'
           );
         } else if (right - roadX < 14) {
@@ -2238,7 +2332,7 @@ export class LastStandGame {
           p.fling = 0;
           this.showChallengeHint(
             p,
-            c.kind === 'chasm' ? 'PRESS [G] WHILE SWINGING FOR THE NEXT ROPE' : c.kind === 'skyway' ? 'PRESS [G] IN THE AIR FOR THE JETPACK' : 'FELL SHORT // JUMP TWICE',
+            c.kind === 'chasm' ? 'PRESS [G] WHILE SWINGING FOR THE NEXT ROPE' : c.kind === 'skyway' ? 'PRESS [G] IN THE AIR FOR THE JETPACK' : this.racing ? 'FELL SHORT // JUMP TWICE OR BOOST + JUMP' : 'FELL SHORT // JUMP TWICE OR RUN + JUMP',
             '#ff3b3b'
           );
           this.prevRoadX[p.slot] = p.fallReturnX;
@@ -2275,18 +2369,20 @@ export class LastStandGame {
     }
     this.prevRoadX[p.slot] = roadX;
     p.groundZ = groundHeight(this.roadChallenges, roadX);
+    if (!airborne && p.z > p.groundZ && p.z - p.groundZ < AUTO_STEP) p.z = p.groundZ;
     if (!airborne && !gapAt(this.roadChallenges, roadX)) this.lastSafeRoadX[p.slot] = roadX;
 
     const onGround = p.vz <= 0 && p.z <= p.groundZ;
     if (onGround) p.z = p.groundZ;
     const slope = groundHeight(this.roadChallenges, roadX + 6) - p.groundZ;
-    p.tilt = onGround && slope > 0 && slope < 4 ? -p.facing * Math.atan(slope / 6) : 0;
+    p.tilt = onGround && slope !== 0 && Math.abs(slope) < 4 ? -p.facing * Math.atan(slope / 6) : 0;
 
     let next = this.roadChallenges[this.roadChallengeIndex];
     while (next && roadX > next.x + next.half && (next.kind !== 'keyGate' || next.cleared)) {
       this.roadChallengeIndex++;
       if (next.kind === 'gap' || next.kind === 'construction' || next.kind === 'bar' || next.kind === 'blocks' || isRoadEnd(next)) {
-        this.addFloater(p.x, p.y, p.z + 106, 'CLEARED!', p.gridColor, 1);
+        if (next.kind === 'construction') this.award(p, 300, 'HIGH ROAD');
+        else this.addFloater(p.x, p.y, p.z + 106, 'CLEARED!', p.gridColor, 1);
       }
       next = this.roadChallenges[this.roadChallengeIndex];
     }
@@ -3096,7 +3192,7 @@ export class LastStandGame {
       if (grounded) {
         const mega = racing && p.boosting && p.boost >= MEGA_JUMP_COST;
         if (mega) p.boost -= MEGA_JUMP_COST;
-        p.vz = mega ? 1020 : racing ? 600 : 500;
+        p.vz = mega ? 1020 : racing ? 600 : p.sprinting ? 560 : 500;
         p.z = p.groundZ + 1;
         p.state = 'jump';
         this.jumpsUsed[p.slot] = 1;
@@ -3147,6 +3243,7 @@ export class LastStandGame {
   }
 
   private updateSprint(p: Player, dt: number, wanted: boolean): void {
+    if (p.sprinting && p.z > p.groundZ + 1 && p.state !== 'hurt') return; // a running jump keeps its speed
     p.sprinting = wanted && !p.winded && p.stamina > 0 && p.state !== 'hurt';
     if (p.sprinting && p.z > p.groundZ + 1) return;
     if (p.sprinting) {
@@ -3604,7 +3701,7 @@ export class LastStandGame {
     }
     const gap =
       gapAt(this.roadChallenges, now) ??
-      this.roadChallenges.find((c) => c.kind === 'gap' && (from - c.x) * (now - c.x) < 0 && Math.abs(from - c.x) < 400);
+      this.roadChallenges.find((c) => c.kind === 'gap' && (from - c.x) * (now - c.x) < 0 && Math.abs(from - c.x) < 800);
     if (!gap) return;
     const outside = Math.abs(from - gap.x) >= gap.half;
     const side = (outside ? from : now) < gap.x ? -1 : 1;
@@ -3637,7 +3734,7 @@ export class LastStandGame {
     const t = Math.min(1, (leap.at - leap.from) / (leap.to - leap.from));
     e.x = this.fromRoad(leap.at, e.y);
     e.groundZ = 0;
-    e.z = Math.sin(Math.PI * t) * (leap.pit ? 78 : 118);
+    e.z = Math.sin(Math.PI * t) * (leap.pit ? 105 : 118);
     e.vz = 0;
     e.facing = leap.dir;
     if (t < 1) return;
@@ -4286,14 +4383,11 @@ export class LastStandGame {
     this.persistSave();
 
     if (this.stageIndex < STAGES.length - 1) {
-      this.saveRun(this.stageIndex + 1);
       this.shopIndex = 0;
       this.shopLockTimer = 0.8;
       this.screen = 'shop';
       soundEngine.playMusic('shop');
     } else {
-      this.saved.run = null;
-      writeSave(this.saved);
       this.titleOption = 0;
       this.screen = 'victory';
       soundEngine.playMusic('victory');
@@ -4302,7 +4396,7 @@ export class LastStandGame {
 
   private persistSave(): void {
     const totalScore = this.players.reduce((sum, p) => sum + p.score, 0);
-    addScore(this.saved, { id: this.runId, name: this.players[0].name, score: totalScore, sector: this.stageIndex + 1 });
+    addScore(this.saved, { name: this.players[0].name, score: totalScore, sector: this.stageIndex + 1 });
     this.saved.bestStage = Math.max(this.saved.bestStage, this.stageIndex + 1);
     this.saved.totalDefeated += this.sessionDefeated;
     this.sessionDefeated = 0;
@@ -4475,7 +4569,7 @@ export class LastStandGame {
     ctx.fillRect(x, 74, 136, 32);
     ctx.strokeRect(x, 74, 136, 32);
     ctx.fillStyle = '#ffe600';
-    ctx.font = 'bold 13px monospace';
+    ctx.font = 'bold 13px NeonStand, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('CONTROLS', x + 68, 95);
     ctx.restore();
@@ -4523,10 +4617,10 @@ export class LastStandGame {
     ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ff3b3b';
-    ctx.font = '900 32px monospace';
+    ctx.font = '900 32px NeonStand, sans-serif';
     ctx.fillText('ENEMIES AHEAD!', W / 2, 200);
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 16px monospace';
+    ctx.font = 'bold 16px NeonStand, sans-serif';
     ctx.fillText('They are shooting back from the front.', W / 2, 232);
     const pulse = 1 + Math.sin(this.time * 7) * 0.05;
     ctx.save();
@@ -4535,11 +4629,11 @@ export class LastStandGame {
     ctx.fillStyle = '#ffe600';
     ctx.fillRect(-170, -28, 340, 56);
     ctx.fillStyle = '#05070f';
-    ctx.font = '900 24px monospace';
+    ctx.font = '900 24px NeonStand, sans-serif';
     ctx.fillText(this.controls.touch ? 'TAP FOR POV' : this.controls.say('PRESS [V] FOR POV'), 0, 9);
     ctx.restore();
     ctx.fillStyle = '#cfd8ff';
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 14px NeonStand, sans-serif';
     ctx.fillText('SHOTS FLY STRAIGHT: PUT THE CROSSHAIR ON THE ENEMY FIRST', W / 2, 356);
     ctx.fillText(
       this.currentStage().mode === 'plane'
@@ -4564,7 +4658,7 @@ export class LastStandGame {
     ctx.shadowColor = '#ff2bd6';
     ctx.shadowBlur = 22;
     ctx.fillStyle = '#ff2bd6';
-    ctx.font = '900 64px monospace';
+    ctx.font = '900 64px NeonStand, sans-serif';
     ctx.fillText(GAME_TITLE, W / 2 + 4, 152 + 4);
 
     ctx.shadowColor = '#00f5ff';
@@ -4574,17 +4668,18 @@ export class LastStandGame {
 
     ctx.shadowBlur = 0;
     ctx.fillStyle = '#ffe600';
-    ctx.font = 'bold 18px monospace';
+    ctx.font = 'bold 18px NeonStand, sans-serif';
     ctx.fillText('5 SECTORS: ON-FOOT  //  BIKE  //  MAINFRAME  //  CAR  //  JET', W / 2, 192);
     ctx.restore();
 
     const options = this.titleOptions();
-    options.forEach(({ label, run }, idx) => {
+    options.forEach(({ label, note, run }, idx) => {
       const selected = this.titleOption === idx;
       const bw = 380;
-      const bh = 48;
-      const bx = W / 2 - bw / 2;
-      const by = (options.length > 1 ? 224 : 250) + idx * 58;
+      const bh = 50;
+      const mid = W / 2 - (this.saved.scores.length ? 205 : 0);
+      const bx = mid - bw / 2;
+      const by = (options.length > 1 ? 218 : 250) + idx * 57;
 
       ctx.save();
       ctx.fillStyle = selected ? 'rgba(0, 245, 255, 0.2)' : 'rgba(10, 14, 34, 0.8)';
@@ -4594,9 +4689,14 @@ export class LastStandGame {
       ctx.strokeRect(bx, by, bw, bh);
 
       ctx.fillStyle = selected ? '#ffffff' : '#8e98c4';
-      ctx.font = 'bold 20px monospace';
+      ctx.font = 'bold 20px NeonStand, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText((selected ? '> ' : '') + label, W / 2, by + 31);
+      ctx.fillText((selected ? '> ' : '') + label, mid, by + (note ? 23 : 32), bw - 20);
+      if (note) {
+        ctx.fillStyle = '#6eff3d';
+        ctx.font = 'bold 12px NeonStand, sans-serif';
+        ctx.fillText(note, mid, by + 41);
+      }
       ctx.restore();
 
       this.clickZones.push({
@@ -4611,12 +4711,12 @@ export class LastStandGame {
         },
       });
     });
-    this.renderScores(ctx, W / 2, 362);
+    this.renderScores(ctx, W / 2 + 205, 238);
 
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = '#6eff3d';
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 14px NeonStand, sans-serif';
     ctx.fillText(
       `HIGH SCORE: ${this.saved.highScore.toLocaleString('en-US')}   |   DEFEATED: ${this.saved.totalDefeated}`,
       W / 2,
@@ -4624,7 +4724,7 @@ export class LastStandGame {
     );
 
     ctx.fillStyle = '#b4c0ec';
-    ctx.font = '13px monospace';
+    ctx.font = '13px NeonStand, sans-serif';
     ctx.fillText(
       this.hint(
         '[W] [A] [S] [D] Move | [J] Punch | [Q] Disc/Gun | [K] Fire | [SPACE] Jump | [SHIFT] Sprint/Boost | [CTRL] Dodge | [G] Vehicle/Rope/Jetpack | [U] Special | [Z] Zoom',
@@ -4637,7 +4737,7 @@ export class LastStandGame {
 
     if (Math.floor(this.time * 2.5) % 2 === 0) {
       ctx.fillStyle = '#ffe600';
-      ctx.font = 'bold 15px monospace';
+      ctx.font = 'bold 15px NeonStand, sans-serif';
       ctx.fillText(this.hint('PRESS ENTER OR CLICK TO START', 'TAP TO START'), W / 2, 520);
     }
     ctx.restore();
@@ -4647,21 +4747,24 @@ export class LastStandGame {
     const list = this.saved.scores;
     if (!list.length) return;
     ctx.save();
-    ctx.fillStyle = 'rgba(6, 10, 26, 0.72)';
-    ctx.fillRect(x - 190, y - 16, 380, 24 + list.length * 15);
+    ctx.fillStyle = 'rgba(6, 10, 26, 0.78)';
+    ctx.fillRect(x - 190, y - 20, 380, 44 + list.length * 28);
+    ctx.strokeStyle = '#3a426e';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x - 190, y - 20, 380, 44 + list.length * 28);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#00f5ff';
-    ctx.font = 'bold 12px monospace';
-    ctx.fillText('TOP SCORES', x, y - 1);
-    ctx.font = '12px monospace';
+    ctx.font = 'bold 15px NeonStand, sans-serif';
+    ctx.fillText('HIGH SCORE OF EACH PLAYER', x, y + 2);
+    ctx.font = 'bold 13px NeonStand, sans-serif';
     list.forEach((s, i) => {
-      const row = y + 15 + i * 15;
+      const row = y + 32 + i * 28;
       ctx.fillStyle = i ? '#cfd8ff' : '#ffe600';
       ctx.textAlign = 'left';
-      ctx.fillText(`${i + 1}  ${s.name}`, x - 170, row);
+      ctx.fillText(`${i + 1}  ${s.name}`, x - 174, row, 150);
       ctx.fillText(`SECTOR 0${s.sector}`, x - 10, row);
       ctx.textAlign = 'right';
-      ctx.fillText(s.score.toLocaleString('en-US'), x + 170, row);
+      ctx.fillText(s.score.toLocaleString('en-US'), x + 174, row);
     });
     ctx.restore();
   }
@@ -4675,10 +4778,10 @@ export class LastStandGame {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = '#00f5ff';
-    ctx.font = '900 42px monospace';
+    ctx.font = '900 42px NeonStand, sans-serif';
     ctx.fillText('CHOOSE DIFFICULTY', W / 2, 112);
     ctx.fillStyle = '#9aa6d8';
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 14px NeonStand, sans-serif';
     ctx.fillText('MORE RESISTANCE  //  SMARTER ENEMY ATTACKS  //  STRONGER BOSSES', W / 2, 144);
 
     const modes = [
@@ -4699,11 +4802,11 @@ export class LastStandGame {
       ctx.fillRect(bx, by, bw, bh);
       ctx.strokeRect(bx, by, bw, bh);
       ctx.fillStyle = selected ? color : '#b4c0ec';
-      ctx.font = '900 26px monospace';
+      ctx.font = '900 26px NeonStand, sans-serif';
       ctx.textAlign = 'left';
       ctx.fillText((selected ? '> ' : '  ') + label, bx + 28, by + 40);
       ctx.fillStyle = '#9aa6d8';
-      ctx.font = 'bold 13px monospace';
+      ctx.font = 'bold 13px NeonStand, sans-serif';
       ctx.fillText(detail, bx + 28, by + 68);
 
       this.clickZones.push({
@@ -4723,7 +4826,7 @@ export class LastStandGame {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = '#b4c0ec';
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 14px NeonStand, sans-serif';
     ctx.fillText(this.hint('W/S OR UP/DOWN TO SELECT  //  ENTER/CLICK TO CONFIRM  //  ESC TO GO BACK', 'TAP A DIFFICULTY'), W / 2, 530);
     ctx.restore();
   }
@@ -4739,7 +4842,7 @@ export class LastStandGame {
     ctx.fillStyle = '#00f5ff';
     ctx.shadowColor = '#00f5ff';
     ctx.shadowBlur = 18;
-    ctx.font = '900 38px monospace';
+    ctx.font = '900 38px NeonStand, sans-serif';
     ctx.fillText(GAME_TITLE, W / 2, 88);
     ctx.shadowBlur = 0;
 
@@ -4754,14 +4857,14 @@ export class LastStandGame {
     ];
     ctx.textAlign = 'left';
     ctx.fillStyle = '#dbe5ff';
-    ctx.font = 'bold 16px monospace';
+    ctx.font = 'bold 16px NeonStand, sans-serif';
     lines.forEach((line, i) => {
       ctx.fillText(line, W / 2 - 430, 150 + i * 38);
     });
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ffe600';
-    ctx.font = '900 18px monospace';
+    ctx.font = '900 18px NeonStand, sans-serif';
     ctx.fillText(this.hint('PRESS ENTER OR CLICK TO BEGIN THE HUNT', 'TAP TO BEGIN THE HUNT'), W / 2, 478);
     ctx.restore();
 
@@ -4787,7 +4890,7 @@ export class LastStandGame {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = '#00f5ff';
-    ctx.font = '900 26px monospace';
+    ctx.font = '900 26px NeonStand, sans-serif';
     ctx.fillText('CHOOSE YOUR VARIANTS', W / 2, 38);
 
     const light = GRID_COLORS[this.customizeOptions[0]];
@@ -4802,7 +4905,7 @@ export class LastStandGame {
       ctx.fillRect(x0, y, rowW, h);
       ctx.textAlign = 'left';
       ctx.fillStyle = active ? '#ffffff' : '#9aa6d8';
-      ctx.font = 'bold 14px monospace';
+      ctx.font = 'bold 14px NeonStand, sans-serif';
       ctx.fillText(`${active ? '>' : ' '}${label}`, x0 + 8, y + h / 2 + 5);
 
       if (opt < 0) {
@@ -4837,11 +4940,11 @@ export class LastStandGame {
           this.drawVariant(ctx, profile, opt, i, x + (opt === 1 ? 52 : tileW - 72), y, h, chosen && active);
           ctx.textAlign = 'left';
           ctx.fillStyle = chosen ? '#ffffff' : '#8f9bcb';
-          ctx.font = 'bold 13px monospace';
+          ctx.font = 'bold 13px NeonStand, sans-serif';
           ctx.fillText(name, opt === 1 ? x + 98 : x + 8, y + (opt === 1 ? 44 : 17), tileW - 16);
           if (opt === 1) {
             ctx.fillStyle = chosen ? light : '#6d78a6';
-            ctx.font = 'bold 10px monospace';
+            ctx.font = 'bold 10px NeonStand, sans-serif';
             VARIANTS[i].style.toUpperCase().split(' / ').forEach((line, n) => ctx.fillText(line, x + 98, y + 60 + n * 13, tileW - 102));
           }
         }
@@ -4871,7 +4974,7 @@ export class LastStandGame {
     ctx.fillRect(W / 2 - 330, 502, 660, 28);
     ctx.fillStyle = '#ffe600';
     ctx.textAlign = 'center';
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 14px NeonStand, sans-serif';
     ctx.fillText(
       this.nameEditing
         ? 'TYPE YOUR NAME  //  BACKSPACE ERASES  //  ENTER SAVES'
@@ -4944,10 +5047,10 @@ export class LastStandGame {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = '#00f5ff';
-    ctx.font = 'bold 34px monospace';
+    ctx.font = 'bold 34px NeonStand, sans-serif';
     ctx.fillText('SELECT YOUR CYBER-FIGHTER', W / 2, 68);
     ctx.fillStyle = '#ffe600';
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 14px NeonStand, sans-serif';
     ctx.fillText(
       this.twoPlayer
         ? 'P1: A/D + F/ENTER   |   P2: LEFT/RIGHT + J/NUM1/ENTER'
@@ -4990,10 +5093,10 @@ export class LastStandGame {
 
       ctx.textAlign = 'center';
       ctx.fillStyle = f.color;
-      ctx.font = 'bold 24px monospace';
+      ctx.font = 'bold 24px NeonStand, sans-serif';
       ctx.fillText(f.name, cx + cardW / 2, cy + 190);
       ctx.fillStyle = '#cfd8ff';
-      ctx.font = 'bold 12px monospace';
+      ctx.font = 'bold 12px NeonStand, sans-serif';
       ctx.fillText(`${f.subtitle} // ${VARIANTS[idx].name}`, cx + cardW / 2, cy + 210);
 
       const stats = [
@@ -5005,7 +5108,7 @@ export class LastStandGame {
         const sy = cy + 228 + sIdx * 20;
         ctx.textAlign = 'left';
         ctx.fillStyle = '#9aa6d8';
-        ctx.font = 'bold 11px monospace';
+        ctx.font = 'bold 11px NeonStand, sans-serif';
         ctx.fillText(label, cx + 22, sy + 10);
         for (let b = 0; b < 8; b++) {
           ctx.fillStyle = b < val ? f.color : '#1f2647';
@@ -5015,21 +5118,21 @@ export class LastStandGame {
 
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffe600';
-      ctx.font = 'bold 11px monospace';
+      ctx.font = 'bold 11px NeonStand, sans-serif';
       ctx.fillText(`SPECIAL: ${f.specialName}`, cx + cardW / 2, cy + 302);
 
       if (isP1) {
         ctx.fillStyle = '#00f5ff';
         ctx.fillRect(cx + 8, cy + 8, 52, 20);
         ctx.fillStyle = '#050814';
-        ctx.font = 'bold 12px monospace';
+        ctx.font = 'bold 12px NeonStand, sans-serif';
         ctx.fillText(this.charReady[0] ? 'P1 OK' : 'P1', cx + 34, cy + 22);
       }
       if (isP2) {
         ctx.fillStyle = '#ff2bd6';
         ctx.fillRect(cx + cardW - 60, cy + 8, 52, 20);
         ctx.fillStyle = '#050814';
-        ctx.font = 'bold 12px monospace';
+        ctx.font = 'bold 12px NeonStand, sans-serif';
         ctx.fillText(this.charReady[1] ? 'P2 OK' : 'P2', cx + cardW - 34, cy + 22);
       }
       ctx.restore();
@@ -5181,7 +5284,7 @@ export class LastStandGame {
   }
 
   private traceWarp(ctx: CanvasRenderingContext2D, x: number, k: number): void {
-    traceRoadPortal(ctx, x, this.camX, 1 + k * 2, this.currentStage().mode !== 'plane', 46 + k * k * this.viewW * 1.7);
+    traceRoadPortal(ctx, x, this.camX, 1 + k * 2, this.currentStage().mode !== 'plane', GATE_HALF + k * k * this.viewW * 1.7);
   }
 
   private renderWorld(ctx: CanvasRenderingContext2D): void {
@@ -5293,7 +5396,10 @@ export class LastStandGame {
     items.sort((a, b) => a.y - b.y);
     for (const it of items) it.fn();
     drawGatePosts(ctx, this.roadChallenges, this.camX, W);
-    if (this.camY < -0.5) this.drawApron(ctx, -this.camY);
+    if (this.camY < -0.5) {
+      this.drawApron(ctx, -this.camY);
+      drawApronGaps(ctx, this.roadChallenges, this.camX, W, -this.camY);
+    }
     this.drawFolding(ctx);
     if (!this.bossBannerTimer) {
       const { x: cx, y: cy, z } = this.view;
@@ -5320,7 +5426,7 @@ export class LastStandGame {
     for (const f of this.floaters) {
       ctx.save();
       ctx.globalAlpha = Math.min(1, f.life * 1.8);
-      ctx.font = `900 ${Math.round(15 * f.scale)}px monospace`;
+      ctx.font = `900 ${Math.round(15 * f.scale)}px NeonStand, sans-serif`;
       ctx.textAlign = 'center';
       const fx = f.x - this.camX;
       const fy = f.y - f.z;
@@ -5348,7 +5454,7 @@ export class LastStandGame {
       ctx.globalAlpha = Math.sin(Math.PI * Math.min(1, k));
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.font = '900 40px monospace';
+      ctx.font = '900 40px NeonStand, sans-serif';
       ctx.fillText(this.realm === 'earth' ? 'EARTH' : 'THE GRID', W / 2, 190);
       ctx.restore();
     }
@@ -5356,7 +5462,7 @@ export class LastStandGame {
     if (this.goArrowTimer > 0 && !(this.controls.touch && this.bossBannerTimer) && Math.floor(this.time * 6) % 2 === 0) {
       ctx.save();
       ctx.fillStyle = '#6eff3d';
-      ctx.font = '900 32px monospace';
+      ctx.font = '900 32px NeonStand, sans-serif';
       ctx.textAlign = this.controls.touch ? 'center' : 'right';
       ctx.fillText('GO  ==>', this.controls.touch ? W / 2 : W - 36, this.controls.touch ? 164 : 175);
       ctx.restore();
@@ -5367,7 +5473,7 @@ export class LastStandGame {
       ctx.save();
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffe600';
-      ctx.font = 'bold 15px monospace';
+      ctx.font = 'bold 15px NeonStand, sans-serif';
       ctx.fillText('AMBUSH AHEAD - CLEAR THE PATROL FIRST', W / 2, 130);
       ctx.restore();
     }
@@ -5379,7 +5485,7 @@ export class LastStandGame {
       if (touch) ctx.fillRect(0, 98, W, 34);
       else ctx.fillRect(0, 185, W, 68);
       ctx.fillStyle = '#ffe600';
-      ctx.font = `900 ${this.bannerIsHint ? 20 : touch ? 24 : 28}px monospace`;
+      ctx.font = `900 ${this.bannerIsHint ? 20 : touch ? 24 : 28}px NeonStand, sans-serif`;
       ctx.textAlign = 'center';
       ctx.fillText(`${this.bannerIsHint ? '' : 'WARNING // '}${this.bossBannerText}`, W / 2, touch ? 122 : 228, touch ? W - 480 : W - 60);
       ctx.restore();
@@ -5391,10 +5497,10 @@ export class LastStandGame {
       ctx.fillRect(0, 150, W, 92);
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffe600';
-      ctx.font = '900 42px monospace';
+      ctx.font = '900 42px NeonStand, sans-serif';
       ctx.fillText(`${stage.destination ?? 'DESTINATION'} REACHED!`, W / 2, 196, W - 60);
       ctx.fillStyle = '#6eff3d';
-      ctx.font = 'bold 16px monospace';
+      ctx.font = 'bold 16px NeonStand, sans-serif';
       ctx.fillText(
         `SECTOR 0${stage.id} COMPLETE  //  JUMP SCORE ${this.players.reduce((n, p) => n + p.jumpScore, 0)}  //  BEST ${Math.max(...this.players.map((p) => p.bestJump))}`,
         W / 2,
@@ -5522,10 +5628,10 @@ export class LastStandGame {
     ctx.fillStyle = 'rgba(5, 8, 18, 0.86)';
     ctx.fillRect(-300, -32, 600, detail ? 68 : 46);
     ctx.fillStyle = '#ffe600';
-    ctx.font = '900 25px monospace';
+    ctx.font = '900 25px NeonStand, sans-serif';
     ctx.fillText(this.controls.say(title), 0, 0);
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 12px monospace';
+    ctx.font = 'bold 12px NeonStand, sans-serif';
     ctx.fillText(detail, 0, 24);
     ctx.restore();
     this.clickZones.push({ x: W / 2 - 300, y: y - 32, w: 600, h: 68, action: () => this.input.tapAction() });
@@ -5539,7 +5645,7 @@ export class LastStandGame {
     ctx.fillStyle = 'rgba(5, 8, 18, 0.86)';
     ctx.fillRect(x - 12, 478, w + 24, 44);
     ctx.fillStyle = low ? '#ff3b3b' : '#ffffff';
-    ctx.font = 'bold 12px monospace';
+    ctx.font = 'bold 12px NeonStand, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('JETPACK FUEL', this.viewW / 2, 493);
     ctx.fillStyle = '#1b1f3a';
@@ -5656,26 +5762,26 @@ export class LastStandGame {
         ctx.fillRect(villain ? x + 10 : x - 14, 348, 5, 92);
         ctx.shadowColor = '#000000';
         ctx.shadowBlur = 10;
-        ctx.font = '900 34px monospace';
+        ctx.font = '900 34px NeonStand, sans-serif';
         ctx.fillText(name, x, 382);
         const line = villain ? this.encounterVillainLine : this.encounterHeroLine;
         const typed = line.slice(0, Math.floor((t - start) * 34));
         ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 21px monospace';
+        ctx.font = 'bold 21px NeonStand, sans-serif';
         ctx.fillText(typed, x, 420);
       }
       if (t >= 4.3) {
         ctx.globalAlpha = Math.min(1, (5.2 - t) * 3);
         ctx.textAlign = 'center';
         ctx.fillStyle = '#ffe600';
-        ctx.font = `900 ${Math.round(64 + Math.max(0, 0.25 - (t - 4.3)) * 240)}px monospace`;
+        ctx.font = `900 ${Math.round(64 + Math.max(0, 0.25 - (t - 4.3)) * 240)}px NeonStand, sans-serif`;
         ctx.fillText('FIGHT!', W / 2, 240);
       }
     } else {
       ctx.globalAlpha = Math.max(0, Math.min(1, t * 5, (1.6 - t) * 4));
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffe600';
-      ctx.font = '900 24px monospace';
+      ctx.font = '900 24px NeonStand, sans-serif';
       ctx.fillText('ENEMIES INCOMING', W / 2, H - 22);
     }
     ctx.restore();
@@ -5694,10 +5800,10 @@ export class LastStandGame {
       ctx.shadowColor = '#000000';
       ctx.shadowBlur = 14;
       ctx.fillStyle = this.players[0].gridColor;
-      ctx.font = `900 ${Math.round(46 + (1 - k) * 50)}px monospace`;
+      ctx.font = `900 ${Math.round(46 + (1 - k) * 50)}px NeonStand, sans-serif`;
       ctx.fillText(`SECTOR 0${this.currentStage().id} CLEAR`, W / 2, 122);
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 17px monospace';
+      ctx.font = 'bold 17px NeonStand, sans-serif';
       ctx.fillText(this.players.map((p) => `${p.name}  LV.${p.level}  ${p.score.toLocaleString()} PTS`).join('   //   '), W / 2, 154);
       ctx.fillStyle = '#ffe600';
       ctx.fillText(this.bonuses.map(([label, points]) => `${label} +${points.toLocaleString('en-US')}`).join('   '), W / 2, 180);
@@ -5710,7 +5816,7 @@ export class LastStandGame {
     ctx.shadowBlur = 0;
     ctx.textAlign = 'right';
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 12px monospace';
+    ctx.font = 'bold 12px NeonStand, sans-serif';
     ctx.fillText(this.hint('ENTER: SKIP', 'TAP: SKIP'), W - 24, H - 22);
     const fade = Math.max(0, (t - (WIN_TIME - 0.45)) / 0.45);
     ctx.globalAlpha = Math.min(1, fade);
@@ -5720,8 +5826,36 @@ export class LastStandGame {
     if (t > 2.4) this.clickZones.push({ x: 0, y: 0, w: W, h: H, action: () => this.finishStage() });
   }
 
+  private renderScore(ctx: CanvasRenderingContext2D): void {
+    const x = this.viewW / 2;
+    const y = this.twoPlayer ? (this.pov ? 160 : 102) : 8;
+    const total = this.players.reduce((sum, p) => sum + p.score, 0);
+    const color = this.beaten ? '#6eff3d' : '#ffe600';
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x - 92, y);
+    ctx.lineTo(x + 92, y);
+    ctx.lineTo(x + 76, y + 46);
+    ctx.lineTo(x - 76, y + 46);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(7, 10, 26, 0.84)';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#9aa6d8';
+    ctx.font = 'bold 10px NeonStand, sans-serif';
+    ctx.fillText(this.beaten ? 'NEW HIGH SCORE' : 'SCORE', x, y + 14);
+    ctx.fillStyle = color;
+    ctx.font = '900 24px NeonStand, sans-serif';
+    ctx.fillText(Math.round(total).toString().padStart(6, '0'), x, y + 38, 140);
+    ctx.restore();
+  }
+
   private renderHud(ctx: CanvasRenderingContext2D): void {
     const W = this.viewW;
+    this.renderScore(ctx);
     this.players.forEach((p, idx) => {
       const hx = 14 + this.inset.left + idx * 305;
       const hy = 12;
@@ -5734,17 +5868,19 @@ export class LastStandGame {
       ctx.strokeRect(hx, hy, 286, 84);
 
       ctx.fillStyle = p.gridColor;
-      ctx.font = 'bold 13px monospace';
+      ctx.font = 'bold 13px NeonStand, sans-serif';
       ctx.fillText(
         `P${idx + 1} ${p.name} LV.${p.level}  x${Math.max(0, p.lives)}`,
         hx + 10,
         hy + 18
       );
 
-      ctx.fillStyle = '#ffe600';
-      ctx.textAlign = 'right';
-      ctx.fillText(`${p.score.toString().padStart(6, '0')}`, hx + 276, hy + 18);
-      ctx.textAlign = 'left';
+      if (this.twoPlayer) {
+        ctx.fillStyle = '#ffe600';
+        ctx.textAlign = 'right';
+        ctx.fillText(`${p.score.toString().padStart(6, '0')}`, hx + 276, hy + 18);
+        ctx.textAlign = 'left';
+      }
 
       ctx.fillStyle = '#1b1f3a';
       ctx.fillRect(hx + 10, hy + 25, 266, 12);
@@ -5756,15 +5892,15 @@ export class LastStandGame {
       const charged = p.gp >= p.maxGp;
       ctx.fillStyle = charged ? '#6eff3d' : '#ff9500';
       ctx.fillRect(hx + 10, hy + 42, (116 * p.gp) / p.maxGp, 8);
-      ctx.font = 'bold 11px monospace';
+      ctx.font = 'bold 11px NeonStand, sans-serif';
       ctx.fillText(charged ? 'READY!' : 'SPECIAL', hx + 133, hy + 50);
 
       ctx.fillStyle = '#ffe600';
-      ctx.font = 'bold 11px monospace';
+      ctx.font = 'bold 11px NeonStand, sans-serif';
       ctx.fillText(`B:${this.players[0].bits} K:${p.keys}`, hx + 200, hy + 50);
 
       const mode = this.currentStage().mode;
-      ctx.font = 'bold 11px monospace';
+      ctx.font = 'bold 11px NeonStand, sans-serif';
       ctx.fillStyle = p.weapon === 1 ? '#ffffff' : '#9aa6d8';
       ctx.fillText(`${idx === 0 ? this.hint('[Q]', 'TAP') : '[NUM5]'} ${p.weapon === 1 ? 'GUN ' : 'DISC'}`, hx + 10, hy + 72);
       for (let i = 0; i < MAX_AMMO; i++) {
@@ -5782,22 +5918,22 @@ export class LastStandGame {
         ctx.fillStyle = p.winded ? '#ff3b3b' : '#9aa6d8';
         ctx.fillText(p.winded ? 'TIRED' : 'STAMINA', hx + 141, hy + 72);
         ctx.fillStyle = '#1b1f3a';
-        ctx.fillRect(hx + 190, hy + 63, 86, 10);
+        ctx.fillRect(hx + 204, hy + 63, 72, 10);
         ctx.fillStyle = p.winded ? '#ff3b3b' : p.sprinting ? '#ffffff' : '#6eff3d';
-        ctx.fillRect(hx + 190, hy + 63, (86 * p.stamina) / 100, 10);
+        ctx.fillRect(hx + 204, hy + 63, (72 * p.stamina) / 100, 10);
       }
       if ((mode === 'cycle' || mode === 'car') && p.riding) {
         ctx.fillStyle = '#9aa6d8';
         ctx.fillText('BOOST', hx + 141, hy + 72);
         ctx.fillStyle = '#1b1f3a';
-        ctx.fillRect(hx + 180, hy + 63, 96, 10);
+        ctx.fillRect(hx + 192, hy + 63, 84, 10);
         ctx.fillStyle = p.boosting ? '#ffffff' : '#ff9500';
-        ctx.fillRect(hx + 180, hy + 63, (96 * p.boost) / 100, 10);
+        ctx.fillRect(hx + 192, hy + 63, (84 * p.boost) / 100, 10);
         if (!this.pov) {
           ctx.fillStyle = 'rgba(7, 10, 26, 0.8)';
           ctx.fillRect(hx, hy + (p.comboHits >= 2 ? 113 : 89), 286, 21);
           ctx.fillStyle = '#ffe600';
-          ctx.font = 'bold 14px monospace';
+          ctx.font = 'bold 14px NeonStand, sans-serif';
           ctx.fillText(`JUMP SCORE ${p.jumpScore}   BEST ${p.bestJump}`, hx + 10, hy + (p.comboHits >= 2 ? 128 : 104));
         }
       }
@@ -5813,7 +5949,7 @@ export class LastStandGame {
 
       if (p.comboHits >= 2) {
         ctx.fillStyle = '#ff2bd6';
-        ctx.font = '900 18px monospace';
+        ctx.font = '900 18px NeonStand, sans-serif';
         ctx.fillText(`${p.comboHits} HIT COMBO!${this.chain.n > 1 ? `  x${Math.min(3, 1 + (this.chain.n - 1) * 0.25)}` : ''}`, hx + 8, hy + 106);
       }
       ctx.restore();
@@ -5821,7 +5957,7 @@ export class LastStandGame {
 
     ctx.save();
     ctx.fillStyle = '#cfd8ff';
-    ctx.font = 'bold 12px monospace';
+    ctx.font = 'bold 12px NeonStand, sans-serif';
     ctx.textAlign = 'right';
     ctx.fillText(this.currentStage().name, W - 64 - this.inset.right, 27);
     ctx.fillStyle = this.realm === 'earth' ? '#ffb45e' : '#52dcff';
@@ -5843,7 +5979,7 @@ export class LastStandGame {
       ctx.fillRect(x0, H - 9, (x1 - x0) * done, 4);
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(x0 + (x1 - x0) * done - 3, H - 13, 6, 12);
-      ctx.font = 'bold 12px monospace';
+      ctx.font = 'bold 12px NeonStand, sans-serif';
       ctx.textAlign = 'left';
       ctx.fillStyle = '#cfd8ff';
       ctx.fillText(this.hint('[SPACE] JUMP  [SHIFT] BOOST  BOTH: MEGA JUMP', 'BOOST + JUMP: MEGA JUMP'), x0, H - 17);
@@ -5866,7 +6002,7 @@ export class LastStandGame {
       ctx.strokeRect(bx - 8, by - 20, bw + 16, 42);
 
       ctx.fillStyle = '#ffe600';
-      ctx.font = 'bold 13px monospace';
+      ctx.font = 'bold 13px NeonStand, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(`${boss.name}  //  LAYER ${boss.layers ?? 1} OF 2`, W / 2, by - 4);
 
@@ -5891,13 +6027,13 @@ export class LastStandGame {
 
     ctx.textAlign = 'center';
     ctx.fillStyle = st.primaryColor;
-    ctx.font = '900 36px monospace';
+    ctx.font = '900 36px NeonStand, sans-serif';
     ctx.fillText(st.name, W / 2, 232);
     ctx.fillStyle = '#ffe600';
-    ctx.font = 'bold 18px monospace';
+    ctx.font = 'bold 18px NeonStand, sans-serif';
     ctx.fillText(st.subtitle, W / 2, 268);
     ctx.fillStyle = '#6eff3d';
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 14px NeonStand, sans-serif';
     const modeHint =
       st.mode === 'cycle'
         ? 'BIKE: [G] SUMMON  |  [SPACE] JUMP  |  [SHIFT] BOOST  |  [K] WEAPON  |  [U] SPECIAL'
@@ -5912,7 +6048,7 @@ export class LastStandGame {
       298
     );
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 18px monospace';
+    ctx.font = 'bold 18px NeonStand, sans-serif';
     ctx.fillText('GET READY... FIGHT!', W / 2, 328);
     ctx.restore();
   }
@@ -5928,11 +6064,11 @@ export class LastStandGame {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = '#00f5ff';
-    ctx.font = '900 34px monospace';
+    ctx.font = '900 34px NeonStand, sans-serif';
     ctx.fillText('CHEAP BYTES // UPGRADE SHOP', W / 2, 54);
 
     ctx.fillStyle = '#ffe600';
-    ctx.font = 'bold 18px monospace';
+    ctx.font = 'bold 18px NeonStand, sans-serif';
     ctx.fillText(
       `SECTOR CLEARED!   |   AVAILABLE BITS: ${p1.bits}   |   LV.${p1.level}  STR+${p1.strBonus}  DEF+${p1.defBonus}`,
       W / 2,
@@ -5956,16 +6092,16 @@ export class LastStandGame {
       ctx.strokeRect(bx, by, bw, bh);
 
       ctx.fillStyle = item.color;
-      ctx.font = 'bold 17px monospace';
+      ctx.font = 'bold 17px NeonStand, sans-serif';
       ctx.fillText((selected ? '> ' : '  ') + item.name, bx + 16, by + 27);
 
       ctx.fillStyle = '#c4cff7';
-      ctx.font = '14px monospace';
+      ctx.font = '14px NeonStand, sans-serif';
       ctx.fillText(item.desc, bx + 260, by + 27);
 
       ctx.textAlign = 'right';
       ctx.fillStyle = affordable ? '#ffe600' : '#ff3b3b';
-      ctx.font = 'bold 16px monospace';
+      ctx.font = 'bold 16px NeonStand, sans-serif';
       ctx.fillText(`${item.cost} BITS`, bx + bw - 20, by + 27);
       ctx.restore();
 
@@ -6004,7 +6140,7 @@ export class LastStandGame {
 
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 17px monospace';
+      ctx.font = 'bold 17px NeonStand, sans-serif';
       ctx.fillText((selected ? '> ' : '') + fb.label, W / 2, fb.y + 28);
       ctx.restore();
 
@@ -6028,17 +6164,18 @@ export class LastStandGame {
     ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#00f5ff';
-    ctx.font = '900 40px monospace';
-    ctx.fillText('SETTINGS', W / 2, 84);
+    ctx.font = '900 40px NeonStand, sans-serif';
+    ctx.fillText('SETTINGS', W / 2, 92);
     ctx.restore();
+    if (!['title', 'difficulty', 'char_select', 'customize', 'story'].includes(this.menuFrom)) this.renderScore(ctx);
 
     this.clickZones = [];
     const opts = this.pauseOptions();
     opts.forEach(({ label: lbl, run }, i) => {
       const bx = W / 2 - 190;
-      const by = 112 + i * 57;
+      const by = 110 + i * (opts.length > 7 ? 52 : 57);
       const bw = 380;
-      const bh = 46;
+      const bh = opts.length > 7 ? 43 : 46;
       const sel = this.pauseIndex === i;
 
       ctx.save();
@@ -6048,9 +6185,9 @@ export class LastStandGame {
       ctx.fillRect(bx, by, bw, bh);
       ctx.strokeRect(bx, by, bw, bh);
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 18px monospace';
+      ctx.font = 'bold 18px NeonStand, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText((sel ? '> ' : '') + lbl, W / 2, by + 29);
+      ctx.fillText((sel ? '> ' : '') + lbl, W / 2, by + 28, bw - 16);
       ctx.restore();
 
       this.clickZones.push({
@@ -6074,12 +6211,12 @@ export class LastStandGame {
     ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ff3b3b';
-    ctx.font = '900 54px monospace';
+    ctx.font = '900 54px NeonStand, sans-serif';
     ctx.fillText('SIGNAL LOST', W / 2, 145);
 
     const total = this.players.reduce((s, p) => s + p.score, 0);
     ctx.fillStyle = '#ffe600';
-    ctx.font = 'bold 20px monospace';
+    ctx.font = 'bold 20px NeonStand, sans-serif';
     ctx.fillText(`FINAL SCORE: ${total.toLocaleString()}`, W / 2, 188);
     ctx.restore();
 
@@ -6098,7 +6235,7 @@ export class LastStandGame {
       ctx.fillRect(bx, by, bw, bh);
       ctx.strokeRect(bx, by, bw, bh);
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 17px monospace';
+      ctx.font = 'bold 17px NeonStand, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText((sel ? '> ' : '') + lbl, W / 2, by + 29);
       ctx.restore();
@@ -6129,20 +6266,20 @@ export class LastStandGame {
     ctx.shadowColor = '#6eff3d';
     ctx.shadowBlur = 18;
     ctx.fillStyle = '#6eff3d';
-    ctx.font = '900 50px monospace';
+    ctx.font = '900 50px NeonStand, sans-serif';
     ctx.fillText('ALL VX CHAMPIONS DEFEATED!', W / 2, 155);
 
     ctx.shadowBlur = 0;
     ctx.fillStyle = '#00f5ff';
-    ctx.font = 'bold 24px monospace';
+    ctx.font = 'bold 24px NeonStand, sans-serif';
     ctx.fillText('THE CITY IS FREE - YOU MADE YOUR STAND!', W / 2, 205);
 
     ctx.fillStyle = '#ffe600';
-    ctx.font = 'bold 26px monospace';
+    ctx.font = 'bold 26px NeonStand, sans-serif';
     ctx.fillText(`TOTAL SCORE: ${total.toLocaleString()}`, W / 2, 270);
 
     ctx.fillStyle = '#ff2bd6';
-    ctx.font = 'bold 18px monospace';
+    ctx.font = 'bold 18px NeonStand, sans-serif';
     ctx.fillText(`HIGH SCORE: ${this.saved.highScore.toLocaleString('en-US')}`, W / 2, 310);
 
     const bx = W / 2 - 160;
@@ -6153,7 +6290,7 @@ export class LastStandGame {
     ctx.fillRect(bx, by, 320, 50);
     ctx.strokeRect(bx, by, 320, 50);
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 18px monospace';
+    ctx.font = 'bold 18px NeonStand, sans-serif';
     ctx.fillText(this.hint('PLAY AGAIN [ENTER]', 'PLAY AGAIN'), W / 2, by + 31);
     ctx.restore();
 

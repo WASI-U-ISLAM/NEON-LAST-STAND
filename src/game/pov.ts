@@ -459,28 +459,28 @@ export class PovFight {
 
     ctx.save();
     ctx.textAlign = 'center';
-    ctx.font = 'bold 12px monospace';
+    ctx.font = 'bold 12px NeonStand, sans-serif';
     const plate = ctx.measureText(this.hint).width / 2 + 16;
     ctx.fillStyle = 'rgba(5, 8, 18, 0.78)';
     ctx.fillRect(W / 2 - plate, 84, plate * 2, 48);
     ctx.fillStyle = '#ffe600';
-    ctx.font = 'bold 18px monospace';
+    ctx.font = 'bold 18px NeonStand, sans-serif';
     ctx.fillText('AMBUSH', W / 2, 102);
     ctx.fillStyle = '#26304e';
     ctx.fillRect(W / 2 - 110, 128, 220, 3);
     ctx.fillStyle = '#ffe600';
     ctx.fillRect(W / 2 - 110, 128, (220 * this.kills) / this.goal, 3);
     ctx.fillStyle = '#cfd8ff';
-    ctx.font = 'bold 12px monospace';
+    ctx.font = 'bold 12px NeonStand, sans-serif';
     ctx.fillText(this.hint, W / 2, 120);
     if (this.reloading) {
       ctx.fillStyle = '#ff9500';
-      ctx.font = 'bold 15px monospace';
+      ctx.font = 'bold 15px NeonStand, sans-serif';
       ctx.fillText('RELOADING', W / 2, 152);
     }
     if (this.notice > 0) {
       ctx.fillStyle = this.word === 'CRASH!' ? '#ff3b3b' : '#6eff3d';
-      ctx.font = '900 26px monospace';
+      ctx.font = '900 26px NeonStand, sans-serif';
       ctx.fillText(this.word, W / 2, 168);
     }
     ctx.restore();
@@ -843,7 +843,7 @@ export class PovFight {
       ctx.globalAlpha = 0.75 + 0.25 * Math.sin(time * 16);
       ctx.textAlign = 'center';
       ctx.fillStyle = color;
-      ctx.font = `900 ${size}px monospace`;
+      ctx.font = `900 ${size}px NeonStand, sans-serif`;
       ctx.fillText(b.bar ? 'JUMP!' : '< STEER >', b.bar ? W / 2 - this.lane * 20 : near.x, Math.max(190, ly));
     }
     ctx.restore();

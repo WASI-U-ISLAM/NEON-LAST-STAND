@@ -386,7 +386,7 @@ const STAGE_CONFIGS: StageConfig[] = [
   },
 ];
 
-const LENGTH_SCALE = { foot: 11, plane: 4, cycle: 1, car: 1 };
+const LENGTH_SCALE = { foot: 14, plane: 4, cycle: 1.22, car: 1.22 };
 
 export const STAGES: StageConfig[] = STAGE_CONFIGS.map((stage) => ({
   ...stage,

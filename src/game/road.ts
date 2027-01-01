@@ -102,7 +102,7 @@ export function buildPortals(stage: StageConfig, challenges: RoadChallenge[]): P
 export const AMBUSH_TRAVEL = 3600; // road covered during a first-person fight
 const AMBUSH_CLEAR = AMBUSH_TRAVEL + 1000;
 
-const STAIR_HEIGHTS = [18, 30, 62];
+const DECK = 24; // thickness of the upper road
 const RAMP_HEIGHT = 46;
 const NEEDS = { keyGate: 880, construction: 850, gap: 850, ramp: 850, chasm: 880, skyway: 880, bar: 850, blocks: 850 };
 const ARENA_CLEARANCE = 330; // keep obstacles out of the wave arenas
@@ -112,28 +112,37 @@ interface Segment {
   x1: number;
   h0: number;
   h1: number;
+  solid?: boolean; // stands on the lower road instead of on pillars
 }
 
 const isRaceStage = (stage: StageConfig): boolean =>
   stage.mode === 'cycle' || stage.mode === 'car';
+
+// Length, height at each end, and whether the piece stretches to fill the rest.
+// Up with jumps, a long way at different heights, then down a ramp.
+type DeckPart = [number, number, number, boolean?];
+const FOOT_DECK: DeckPart[] = [
+  [90, 42, 42], [100, 84, 84], [300, 130, 130, true], [300, 180, 180, true], [230, 180, 112], [300, 112, 112, true], [340, 112, 0],
+];
+const RIDE_DECK: DeckPart[] = [
+  [150, 44, 44], [420, 44, 150], [400, 150, 150, true], [320, 150, 96], [300, 96, 96, true], [340, 96, 185], [300, 185, 185, true], [640, 185, 0],
+];
 
 function segmentsOf(c: RoadChallenge): Segment[] {
   const start = c.x - c.half;
   const end = c.x + c.half;
   if (c.kind === 'ramp') return [{ x0: start, x1: end, h0: 0, h1: RAMP_HEIGHT }];
   if (c.kind !== 'construction') return [];
-  const k = c.half > 200 ? 1.4 : 1;
-  const a = 34 * k;
-  const b = a + 62 * k;
-  const [h1, h2, h3] = STAIR_HEIGHTS;
-  const flat = (x0: number, x1: number, h: number): Segment => ({ x0, x1, h0: h, h1: h });
-  return [
-    flat(start, start + a, h1),
-    flat(start + a, start + b, h2),
-    flat(start + b, end - b, h3),
-    flat(end - b, end - a, h2),
-    flat(end - a, end, h1),
-  ];
+  const parts = c.half > 1200 ? RIDE_DECK : FOOT_DECK;
+  const stretch = (end - start - parts.reduce((sum, p) => sum + p[0], 0)) / parts.filter((p) => p[3]).length;
+  const list: Segment[] = [];
+  let x = start;
+  for (const [long, h0, h1, grows] of parts) {
+    const x1 = x + long + (grows ? stretch : 0);
+    list.push({ x0: x, x1, h0, h1, solid: Math.max(h0, h1) < 100 });
+    x = x1;
+  }
+  return list;
 }
 
 export function groundHeight(challenges: RoadChallenge[], roadX: number): number {
@@ -244,7 +253,7 @@ export function buildRoadChallenges(stage: StageConfig, difficulty: number): Roa
     const isCar = stage.mode === 'car';
     const start = 1000;
     const end = finishLineX(stage) - 800;
-    const count = Math.floor((end - start) / (isCar ? 3500 : 2850));
+    const count = Math.floor((end - start) / (isCar ? 4200 : 3400));
     const mixed = shuffle(
       Array.from({ length: count }, (_, i) => (['construction', 'bar', 'gap', 'blocks', 'ramp'] as const)[i % 5])
     );
@@ -253,14 +262,14 @@ export function buildRoadChallenges(stage: StageConfig, difficulty: number): Roa
       const kinds: RoadChallengeKind[] = mixed.map((kind, i) =>
         (i + shift) % 5 !== 3 ? kind : (i + shift) % 10 === 3 ? 'chasm' : 'skyway'
       );
-      const slots = kinds.map((kind) => (kind === 'skyway' ? 2.5 : kind === 'chasm' ? 1.7 : 1));
+      const slots = kinds.map((kind) => (kind === 'skyway' ? 2.5 : kind === 'chasm' ? 1.7 : kind === 'construction' ? 2.1 : 1));
       const unit = (end - start) / slots.reduce((a, b) => a + b, 0);
       let cursor = start;
       return kinds
         .map((kind, i): RoadChallenge => {
           const x = cursor + (slots[i] * unit) / 2;
           cursor += slots[i] * unit;
-          const halves = { chasm: chasmHalf(4), skyway: SKYWAY_HALF, construction: isCar ? 400 : 290, gap: 92, bar: BAR_HALF, blocks: BLOCK_HALF, ramp: 104, keyGate: 14 };
+          const halves = { chasm: chasmHalf(4), skyway: SKYWAY_HALF, construction: isCar ? 1900 : 1500, gap: isCar ? 310 : 215, bar: BAR_HALF, blocks: BLOCK_HALF, ramp: 104, keyGate: 14 };
           return { x, kind, half: halves[kind], lanes: kind === 'blocks' ? someLanes() : undefined, cleared: false };
         })
         .filter((c) =>
@@ -289,7 +298,7 @@ export function buildRoadChallenges(stage: StageConfig, difficulty: number): Roa
     }))
     .filter((zone) => zone.end > zone.start);
   const count = [12, 14, 16][difficulty];
-  const halves = { keyGate: 14, construction: 170, gap: 52, ramp: 104, chasm: chasmHalf(3), skyway: SKYWAY_HALF, bar: BAR_HALF, blocks: BLOCK_HALF };
+  const halves = { keyGate: 14, construction: 1100, gap: 145, ramp: 104, chasm: chasmHalf(3), skyway: SKYWAY_HALF, bar: BAR_HALF, blocks: BLOCK_HALF };
   for (const kind of ['chasm', 'skyway', 'keyGate', 'bar', 'blocks', 'construction', 'gap'] as const) {
     const amount =
       kind === 'chasm'
@@ -331,7 +340,7 @@ export function buildRoadChallenges(stage: StageConfig, difficulty: number): Roa
   }
   stage.waves.forEach((wave, i) => {
     if (i % 2 === 0 && !wave.isBossWave) {
-      result.push({ kind: 'gap', half: 46, x: wave.lockX + 235, cleared: false });
+      result.push({ kind: 'gap', half: 112, x: wave.lockX + 205, cleared: false });
     }
   });
   return result.sort((a, b) => a.x - b.x);
@@ -393,33 +402,94 @@ function drawRaisedRoad(
     if (h0 > leftH && x0 > camX + viewW / 2) riser(x0, leftH, h0);
     if (h1 > rightH && x1 < camX + viewW / 2) riser(x1, rightH, h1);
 
+    const view0 = Math.max(x0, camX - viewW * 0.5);
+    const view1 = Math.min(x1, camX + viewW * 1.5);
+    const at = (rx: number): number => h0 + ((h1 - h0) * (rx - x0)) / (x1 - x0);
+    const high = Math.max(h0, h1) > 40;
     const top = ctx.createLinearGradient(0, ROAD_TOP - h1, 0, ROAD_BOTTOM - h1);
-    top.addColorStop(0, (h1 > 40 ? tone.high : tone.top)[0]);
-    top.addColorStop(1, (h1 > 40 ? tone.high : tone.top)[1]);
+    top.addColorStop(0, (high ? tone.high : tone.top)[0]);
+    top.addColorStop(1, (high ? tone.high : tone.top)[1]);
+    if (!segs[i].solid) drawUnderDeck(ctx, view0, view1, at, edge, P);
     poly(ctx, [P(x0, ROAD_TOP, h0), P(x1, ROAD_TOP, h1), P(x1, ROAD_BOTTOM, h1), P(x0, ROAD_BOTTOM, h0)], top);
 
-    const side = ctx.createLinearGradient(0, ROAD_BOTTOM - h1, 0, ROAD_BOTTOM + 4);
+    const foot = (h: number): number => (segs[i].solid ? 0 : Math.max(0, h - DECK));
+    const side = ctx.createLinearGradient(0, ROAD_BOTTOM - h1, 0, ROAD_BOTTOM + 4 - foot(h1));
     side.addColorStop(0, tone.side[0]);
     side.addColorStop(1, tone.side[1]);
-    poly(ctx, [P(x0, ROAD_BOTTOM, h0), P(x1, ROAD_BOTTOM, h1), P(x1, ROAD_BOTTOM, 0), P(x0, ROAD_BOTTOM, 0)], side);
+    const face = h0 > DECK && h1 < DECK && !segs[i].solid ? [P(x0 + ((x1 - x0) * (h0 - DECK)) / (h0 - h1), ROAD_BOTTOM, 0)] : [];
+    poly(ctx, [P(x0, ROAD_BOTTOM, h0), P(x1, ROAD_BOTTOM, h1), P(x1, ROAD_BOTTOM, foot(h1)), ...face, P(x0, ROAD_BOTTOM, foot(h0))], side);
 
     line(ctx, [P(x0, ROAD_TOP, h0), P(x1, ROAD_TOP, h1)], edge, 2);
     line(ctx, [P(x0, ROAD_BOTTOM, h0), P(x1, ROAD_BOTTOM, h1)], edge, 3);
-    line(ctx, [P(x0, ROAD_TOP, h0), P(x0, ROAD_BOTTOM, h0)], edge, h0 > leftH ? 2.5 : 1);
-    line(ctx, [P(x1, ROAD_TOP, h1), P(x1, ROAD_BOTTOM, h1)], edge, h1 > rightH ? 2.5 : 1);
+    if (h0 !== leftH) line(ctx, [P(x0, ROAD_TOP, h0), P(x0, ROAD_BOTTOM, h0)], h0 > leftH ? '#ffe600' : edge, h0 > leftH ? 4 : 1.5);
+    if (h1 !== rightH) line(ctx, [P(x1, ROAD_TOP, h1), P(x1, ROAD_BOTTOM, h1)], edge, h1 > rightH ? 2.5 : 1);
 
-    if (h1 > 40) {
+    if (high) {
+      ctx.globalAlpha = 0.2;
+      for (let d = Math.ceil(view0 / 130) * 130; d < view1; d += 130) line(ctx, [P(d, ROAD_TOP, at(d)), P(d, ROAD_BOTTOM, at(d))], edge, 1.3);
+      for (const y of [318, 460]) line(ctx, [P(view0, y, at(view0)), P(view1, y, at(view1))], edge, 1.3);
       ctx.globalAlpha = 0.55;
-      for (let d = x0 + 14; d + 40 < x1; d += 78) {
-        line(ctx, [P(d, 396, h1), P(d + 40, 396, h1)], stage.secondaryColor, 3);
-      }
-      for (let d = x0 + 26; d < x1 - 8; d += 52) {
-        line(ctx, [P(d, ROAD_BOTTOM, h1 - 10), P(d, ROAD_BOTTOM, 8)], edge, 1);
-      }
+      const first = Math.ceil((view0 - x0) / 78) * 78 + x0 + 14;
+      for (let d = first; d + 40 < view1; d += 78) line(ctx, [P(d, 396, at(d)), P(d + 40, 396, at(d + 40))], stage.secondaryColor, 3);
+      ctx.globalAlpha = 1;
+    }
+    if (!segs[i].solid) {
+      line(ctx, [P(view0, ROAD_BOTTOM, at(view0) - DECK * 0.55), P(view1, ROAD_BOTTOM, at(view1) - DECK * 0.55)], stage.secondaryColor, 1.5);
+      const rail = (d: number, up: number): Pt => P(d, ROAD_TOP, at(d) + up);
+      ctx.globalAlpha = 0.8;
+      for (let d = Math.ceil(view0 / 90) * 90; d < view1; d += 90) line(ctx, [rail(d, 0), rail(d, 26)], edge, 2);
+      line(ctx, [rail(view0, 26), rail(view1, 26)], edge, 2.5);
+      line(ctx, [rail(view0, 14), rail(view1, 14)], stage.secondaryColor, 1.2);
       ctx.globalAlpha = 1;
     }
   }
 }
+
+// The lower road lies in the shade between the pillars, broken and closed
+function drawUnderDeck(
+  ctx: CanvasRenderingContext2D,
+  from: number,
+  to: number,
+  at: (rx: number) => number,
+  edge: string,
+  P: (rx: number, y: number, z: number) => Pt
+): void {
+  if (to <= from) return;
+  const low = (rx: number): number => Math.max(0, at(rx) - DECK);
+  poly(ctx, [P(from, ROAD_BOTTOM, low(from)), P(to, ROAD_BOTTOM, low(to)), P(to, ROAD_BOTTOM, 0), P(from, ROAD_BOTTOM, 0)], 'rgba(2, 4, 12, 0.74)');
+  for (let d = Math.ceil((from - 200) / 700) * 700; d < to; d += 700) {
+    const hole: Pt[] = [];
+    for (let n = 0; n < 12; n++) {
+      const a = (n / 12) * Math.PI * 2;
+      const r = 0.72 + 0.28 * noise(d + n * 7.7);
+      hole.push([d + 130 + Math.cos(a) * 125 * r, 486 + Math.sin(a) * 30 * r]);
+    }
+    if (hole.some(([x]) => x < from || x > to || low(x) < 82)) continue;
+    const pts = hole.map(([x, y]) => P(x, y, 0));
+    poly(ctx, pts, '#010208');
+    line(ctx, [...pts, pts[0]], '#ff5a3c', 1.5);
+  }
+  for (const [y, wide, fill] of [[330, 20, '#0b1222'], [ROAD_BOTTOM - 4, 30, tone.side[0]]] as const) {
+    for (let d = Math.ceil(from / 420) * 420; d < to; d += 420) {
+      const h = low(d);
+      if (h < 30) continue;
+      if (y < 400 && (y > ROAD_BOTTOM - h || d - from < 240 || to - d < 240)) continue;
+      const [x, base] = P(d, y, 0);
+      const head = base - h - (y < 400 ? 0 : 2);
+      ctx.fillStyle = fill;
+      ctx.fillRect(x - wide / 2, head, wide, base - head);
+      ctx.fillStyle = edge;
+      ctx.fillRect(x - wide / 2, head, 2, base - head);
+      ctx.fillRect(x + wide / 2 - 2, head, 2, base - head);
+      ctx.fillRect(x - wide / 2 - 5, base - 5, wide + 10, 5);
+    }
+  }
+}
+
+const noise = (n: number): number => {
+  const s = Math.sin(n * 12.9898) * 43758.5453;
+  return s - Math.floor(s);
+};
 
 function drawRamp(
   ctx: CanvasRenderingContext2D,
@@ -459,7 +529,10 @@ function drawGap(
   const x0 = c.x - c.half;
   const x1 = c.x + c.half;
   const mid = camX + viewW / 2;
-  const hole = [P(x0, ROAD_TOP), P(x1, ROAD_TOP), P(x1, 540), P(x0, 540)];
+  const left = tornEdge(c, -1).map(([rx, y]) => P(rx, y));
+  const right = tornEdge(c, 1).map(([rx, y]) => P(rx, y));
+  const hole = [...left, ...[...right].reverse()];
+  drawCracks(ctx, c, P);
   ctx.save();
   poly(ctx, hole, '#010208');
   ctx.clip();
@@ -479,20 +552,110 @@ function drawGap(
   }
   poly(ctx, [P(x0, ROAD_TOP), P(x1, ROAD_TOP), P(x1, ROAD_TOP, -34), P(x0, ROAD_TOP, -34)], tone.slab);
   line(ctx, [P(x0, ROAD_TOP, -34), P(x1, ROAD_TOP, -34)], '#ff3b3b', 1.5);
-  const wallX = x1 > mid && c.x > mid ? x1 : x0 < mid ? x0 : x1;
-  poly(ctx, [P(wallX, ROAD_TOP), P(wallX, 540), P(wallX, 540, -34), P(wallX, ROAD_TOP, -34)], tone.wall);
+  for (const side of [left, right]) {
+    const down = (by: number): Pt[] => side.map(([x, y]) => [x, y + by]);
+    poly(ctx, [...side, ...down(46).reverse()], tone.wall);
+    poly(ctx, [...side, ...down(13).reverse()], tone.slab);
+    line(ctx, down(13), 'rgba(0, 0, 0, 0.55)', 2);
+    line(ctx, down(46), '#ff3b3b', 1.5);
+    const into = side === left ? 1 : -1;
+    for (let n = 1; n < side.length - 1; n += 2) {
+      const [x, y] = side[n];
+      const long = 12 + noise(c.x + n * 3.1 + into) * 26;
+      line(ctx, [[x - into * 4, y + 20], [x + into * long * 0.6, y + 21], [x + into * long, y + 30 + noise(n + c.x) * 12]], '#b98a5a', 2.2);
+    }
+  }
+  drawRubble(ctx, c, P);
   const glow = ctx.createLinearGradient(0, 400, 0, 540);
   glow.addColorStop(0, 'rgba(255, 59, 59, 0)');
   glow.addColorStop(1, 'rgba(255, 59, 59, 0.28)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 400, viewW, 140);
   ctx.restore();
-  for (const [x, inward] of [
-    [x0, -1],
-    [x1, 1],
-  ]) {
-    line(ctx, [P(x, ROAD_TOP), P(x, ROAD_BOTTOM + 8)], '#ff3b3b', 4);
-    line(ctx, [P(x + inward * 9, ROAD_TOP), P(x + inward * 9, ROAD_BOTTOM)], '#ffe600', 2);
+  for (const side of [left, right]) {
+    ctx.globalAlpha = 0.28;
+    line(ctx, side, '#ff5a3c', 10);
+    ctx.globalAlpha = 1;
+    line(ctx, side, '#ff5a3c', 3.4);
+    line(ctx, side, '#ffd9b0', 1.1);
+  }
+}
+
+// Where the road tore off, from the far side to the near one
+function tornEdge(c: RoadChallenge, side: -1 | 1): Pt[] {
+  const pts: Pt[] = [];
+  for (let n = 0; n <= 13; n++) {
+    const y = ROAD_TOP + ((FLOOR_Y - ROAD_TOP) * n) / 13;
+    const bite = (n % 2 ? 6 : -4) + noise(c.x * 0.37 + n * 5.3 + side * 11) * (n % 2 ? 22 : 9);
+    pts.push([c.x + side * (c.half - bite), y]);
+  }
+  return pts;
+}
+
+function drawCracks(ctx: CanvasRenderingContext2D, c: RoadChallenge, P: (rx: number, y: number, z?: number) => Pt): void {
+  for (const side of [-1, 1] as const) {
+    const torn = tornEdge(c, side);
+    for (const n of [1, 3, 5, 8, 10, 12]) {
+      let [x, y] = torn[n];
+      const pts: Pt[] = [P(x, y)];
+      const steps = 3 + Math.floor(noise(c.x + n * side) * 3);
+      for (let k = 0; k < steps; k++) {
+        x += side * (10 + noise(c.x + n * 9 + k * 3 + side) * 20);
+        y = Math.max(ROAD_TOP + 3, Math.min(ROAD_BOTTOM, y + (noise(c.x + n * 5 + k * 7 - side) - 0.5) * 34));
+        pts.push(P(x, y));
+      }
+      line(ctx, pts, 'rgba(0, 0, 0, 0.85)', 4);
+      ctx.globalAlpha = 0.55;
+      line(ctx, pts, '#ff5a3c', 1.2);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+// Pieces of the road that are still falling
+function drawRubble(ctx: CanvasRenderingContext2D, c: RoadChallenge, P: (rx: number, y: number, z?: number) => Pt): void {
+  const count = Math.min(14, Math.round(c.half / 22));
+  const reach = Math.min(c.half, 340);
+  for (let n = 0; n < count; n++) {
+    const r = (k: number): number => noise(c.x * 0.71 + n * 17.3 + k);
+    const side = n % 2 ? 1 : -1;
+    const rx = c.x + side * (c.half - 34 - r(1) * (reach - 50));
+    const [x, y] = P(rx, 300 + r(2) * 200, -46 - r(3) * 60);
+    const size = (9 + r(4) * 17) * roadScale(Math.min(y, 540));
+    const turn = r(5) * 3;
+    const pts: Pt[] = [0, 1, 2, 3, 4].map((k) => {
+      const a = turn + (k / 5) * Math.PI * 2;
+      const d = size * (0.65 + 0.35 * r(6 + k));
+      return [x + Math.cos(a) * d * 1.35, y + Math.sin(a) * d * 0.62];
+    });
+    poly(ctx, [...pts.map(([px, py]): Pt => [px, py + size * 0.5])], tone.side[1]);
+    poly(ctx, pts, tone.slab);
+    ctx.globalAlpha = 0.6;
+    line(ctx, [...pts, pts[0]], '#ff5a3c', 1.1);
+    ctx.globalAlpha = 1;
+  }
+}
+
+// On phones the road has a front side: it is torn away at a gap too
+export function drawApronGaps(ctx: CanvasRenderingContext2D, challenges: RoadChallenge[], camX: number, viewW: number, deep: number): void {
+  for (const c of challenges) {
+    if ((c.kind !== 'gap' && !isRoadEnd(c)) || !visible(c, camX, viewW)) continue;
+    const x0 = roadToScreen(tornEdge(c, -1)[13][0], FLOOR_Y, camX, viewW);
+    const x1 = roadToScreen(tornEdge(c, 1)[13][0], FLOOR_Y, camX, viewW);
+    if (x1 < 0 || x0 > viewW) continue;
+    const left: Pt[] = [];
+    const right: Pt[] = [];
+    for (let n = 0; n <= 5; n++) {
+      const y = FLOOR_Y - 1 + ((deep + 3) * n) / 5;
+      left.push([x0 - n * 5 - (n ? noise(c.x + n * 4.1) * 14 : 0), y]);
+      right.push([x1 + n * 5 + (n ? noise(c.x + n * 6.7) * 14 : 0), y]);
+    }
+    const fade = ctx.createLinearGradient(0, FLOOR_Y, 0, FLOOR_Y + deep);
+    fade.addColorStop(0, '#1d0a12');
+    fade.addColorStop(1, '#010208');
+    poly(ctx, [...left, ...right.reverse()], fade);
+    line(ctx, left, '#ff5a3c', 2.4);
+    line(ctx, right, '#ff5a3c', 2.4);
   }
 }
 
@@ -572,7 +735,7 @@ function drawRoadWarnings(ctx: CanvasRenderingContext2D, stage: StageConfig, cha
   const y = 408;
   const race = isRaceStage(stage);
   challenges.forEach((c, i) => {
-    const word = c.kind === 'chasm' ? 'ROPE' : c.kind === 'skyway' ? 'FLY' : ['gap', 'construction', 'bar'].includes(c.kind) ? 'JUMP' : c.kind === 'blocks' ? 'DODGE' : '';
+    const word = c.kind === 'gap' ? 'JUMP x2' : c.kind === 'chasm' ? 'ROPE' : c.kind === 'skyway' ? 'FLY' : ['construction', 'bar'].includes(c.kind) ? 'JUMP' : c.kind === 'blocks' ? 'DODGE' : '';
     if (!word || c.x + c.half < camX - 200) return;
     const edge = c.x - c.half;
     const before = i > 0 ? challenges[i - 1].x + challenges[i - 1].half : -Infinity;
@@ -586,7 +749,7 @@ function drawRoadWarnings(ctx: CanvasRenderingContext2D, stage: StageConfig, cha
       ctx.scale(k, k * 1.15);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = '900 56px sans-serif';
+      ctx.font = '900 56px NeonStand, sans-serif';
       ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
       ctx.fillText(word, -8, 3, 150);
       ctx.fillStyle = '#ffe600';
@@ -657,7 +820,7 @@ export function drawRoadLabel(
     isRoadEnd(c)
       ? 'ROAD ENDS HERE'
       : c.kind === 'gap'
-      ? 'BROKEN GAP // JUMP!'
+      ? 'BROKEN ROAD // JUMP TWICE!'
       : c.kind === 'ramp'
       ? 'BOOST RAMP!'
       : c.kind === 'bar'
@@ -670,7 +833,7 @@ export function drawRoadLabel(
   const at = c.kind === 'construction' ? c.x - c.half + 60 : isRoadEnd(c) ? c.x - c.half : c.x;
   const x = roadToScreen(at, ROAD_TOP, camX, viewW);
   ctx.save();
-  ctx.font = 'bold 12px monospace';
+  ctx.font = 'bold 12px NeonStand, sans-serif';
   ctx.textAlign = 'center';
   const labelY = c.kind === 'keyGate' ? 112 : ROAD_TOP - (c.kind === 'gap' || isRoadEnd(c) ? 14 : 74);
   const half = ctx.measureText(label).width / 2 + 7;
@@ -876,9 +1039,9 @@ function drawAnchors(ctx: CanvasRenderingContext2D, c: RoadChallenge, camX: numb
 }
 
 const GATE_HEX: Pt[] = [[1, 0.5], [0.75, 1], [0.25, 1], [0, 0.5], [0.25, 0], [0.75, 0]];
-const GATE_HALF = 46; // half its length along the road
+export const GATE_HALF = 64; // half its length along the road
 const GATE_TALL = 300;
-const GATE_ACROSS: Pt = [256, 176]; // its foot crosses the road, from the far side to the near one
+const GATE_ACROSS: Pt = [150, 216]; // its foot crosses the road, from the far side to the near one
 const GATE_FLOOR = 396;
 const INNER = 0.87; // inner edge of the double frame
 
@@ -1160,7 +1323,7 @@ export function drawDestination(
   }
   line(ctx, [P(fx, ROAD_TOP, 190), P(fx, ROAD_BOTTOM, 190)], stage.primaryColor, 7);
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 20px monospace';
+  ctx.font = '900 20px NeonStand, sans-serif';
   ctx.textAlign = 'center';
   const name = stage.destination ?? '';
   const wide = ctx.measureText(name).width + 24;

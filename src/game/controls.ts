@@ -13,27 +13,38 @@ interface Spot {
 type Layout = Record<TouchId, Spot>;
 
 const BASE: Layout = {
+  stick: { x: 0.101, y: 0.791, s: 0.27 },
+  light: { x: 0.947, y: 0.836, s: 0.175 },
+  jump: { x: 0.846, y: 0.865, s: 0.15 },
+  heavy: { x: 0.943, y: 0.655, s: 0.125 },
+  gun: { x: 0.747, y: 0.685, s: 0.135 },
+  dodge: { x: 0.746, y: 0.868, s: 0.143 },
+  boost: { x: 0.846, y: 0.683, s: 0.13 },
+  special: { x: 0.942, y: 0.503, s: 0.115 },
+  action: { x: 0.852, y: 0.506, s: 0.12 },
+  aim: { x: 0.043, y: 0.471, s: 0.1 },
+  zoom: { x: 0.236, y: 0.861, s: 0.093 },
+};
+// Where the buttons were before; a layout nobody touched moves on to the new places
+const BEFORE: Partial<Layout> = {
   stick: { x: 0.125, y: 0.8, s: 0.27 },
   light: { x: 0.91, y: 0.83, s: 0.175 },
   jump: { x: 0.8, y: 0.88, s: 0.15 },
   heavy: { x: 0.935, y: 0.6, s: 0.125 },
   gun: { x: 0.825, y: 0.665, s: 0.135 },
-  dodge: { x: 0.695, y: 0.9, s: 0.12 },
   boost: { x: 0.715, y: 0.735, s: 0.12 },
   special: { x: 0.845, y: 0.475, s: 0.115 },
-  action: { x: 0.94, y: 0.42, s: 0.12 },
-  aim: { x: 0.74, y: 0.58, s: 0.095 },
-  zoom: { x: 0.6, y: 0.075, s: 0.095 },
 };
+const untouched = (l: Partial<Layout>): boolean =>
+  (Object.keys(BEFORE) as TouchId[]).every((id) => (['x', 'y', 's'] as const).every((k) => Math.abs((l[id]?.[k] ?? 9) - (BEFORE[id] as Spot)[k]) < 0.0005));
 const SETS: { id: ControlSet; label: string }[] = [
   { id: 'foot', label: 'PLAYER' },
   { id: 'ride', label: 'VEHICLE' },
   { id: 'jet', label: 'JET' },
 ];
 const copy = (l: Layout): Layout => JSON.parse(JSON.stringify(l)) as Layout;
-const defaultLayout = (set: ControlSet): Layout => (set === 'jet' ? { ...copy(BASE), dodge: { x: 0.8, y: 0.88, s: 0.145 } } : copy(BASE));
+const defaultLayout = (): Layout => copy(BASE);
 const NOT_ON_JET: TouchId[] = ['jump', 'boost', 'action'];
-const TOP_ROW: TouchId[] = ['zoom'];
 // Phones fill this box; on tablets the buttons stay this size, near the thumbs
 const REACH = { w: 1180, h: 560 };
 const LABELS: Record<TouchId, string> = {
@@ -109,10 +120,11 @@ export class Controls {
     const old = saved ? null : read<{ layout: Partial<Layout>; alpha: number }>(OLD_LAYOUT);
     const keys = read<Partial<Record<ControlSet, Record<string, string>>>>(KEY_STORE);
     const oldKeys = keys ? null : read<Record<string, string>>(OLD_KEYS);
-    this.layouts = { foot: defaultLayout('foot'), ride: defaultLayout('ride'), jet: defaultLayout('jet') };
+    this.layouts = { foot: defaultLayout(), ride: defaultLayout(), jet: defaultLayout() };
     this.allBindings = { foot: {}, ride: {}, jet: {} };
     for (const { id: set } of SETS) {
-      const from = saved?.layouts?.[set] ?? old?.layout;
+      const mineBefore = saved?.layouts?.[set] ?? old?.layout;
+      const from = mineBefore && untouched(mineBefore) ? undefined : mineBefore;
       for (const id of Object.keys(BASE) as TouchId[]) {
         const s = from?.[id];
         if (s && [s.x, s.y, s.s].every(Number.isFinite)) this.layouts[set][id] = { x: s.x, y: s.y, s: s.s };
@@ -221,7 +233,6 @@ export class Controls {
 
   private spotOf(id: TouchId): { x: number; y: number } {
     const { x, y } = this.layout[id];
-    if (TOP_ROW.includes(id)) return { x, y };
     const fx = Math.min(1, REACH.w / window.innerWidth);
     const fy = Math.min(1, REACH.h / window.innerHeight);
     return { x: x < 0.5 ? x * fx : 1 - (1 - x) * fx, y: 1 - (1 - y) * fy };
@@ -229,11 +240,6 @@ export class Controls {
 
   private moveTo(id: TouchId, x: number, y: number): void {
     const spot = this.layout[id];
-    if (TOP_ROW.includes(id)) {
-      spot.x = x;
-      spot.y = y;
-      return;
-    }
     const fx = Math.min(1, REACH.w / window.innerWidth);
     const fy = Math.min(1, REACH.h / window.innerHeight);
     spot.x = x < 0.5 ? Math.min(0.499, x / fx) : Math.max(0.5, 1 - (1 - x) / fx);
@@ -445,7 +451,7 @@ export class Controls {
         this.place();
       }),
       this.button('RESET', () => {
-        this.layouts[this.set] = defaultLayout(this.set);
+        this.layouts[this.set] = defaultLayout();
         this.alpha = 0.75;
         this.place();
       }),

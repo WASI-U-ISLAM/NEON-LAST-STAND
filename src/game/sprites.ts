@@ -410,7 +410,7 @@ function playerTag(ctx: CanvasRenderingContext2D, p: Player, x: number, y: numbe
   if (!spriteOptions.tags) return;
   ctx.save();
   ctx.fillStyle = p.gridColor;
-  ctx.font = 'bold 10px monospace';
+  ctx.font = 'bold 10px NeonStand, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(`P${p.slot + 1}`, x, y);
   ctx.restore();

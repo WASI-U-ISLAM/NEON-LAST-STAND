@@ -21,6 +21,7 @@ A rogue intelligence called THE CORE has split the city into five hostile sector
 | ![Portal to Earth](screenshots/05-portal-to-earth.jpg) | ![First-person bike ambush](screenshots/06-bike-first-person.jpg) |
 | ![Boss: Overlord Kain](screenshots/07-boss-overlord-kain.jpg) | ![Jetpack flight](screenshots/08-jetpack-flight.jpg) |
 | ![Boss: Skybreaker Mothership](screenshots/09-boss-mothership.jpg) | ![Rope swing](screenshots/10-rope-swing.jpg) |
+| ![High road](screenshots/17-high-road.jpg) | ![Broken road](screenshots/18-broken-road.jpg) |
 | ![Spine Blade special](screenshots/16-special-move.jpg) | ![Sky portal](screenshots/13-sky-portal.jpg) |
 
 More in the [screenshots](screenshots) folder.
@@ -38,12 +39,12 @@ More in the [screenshots](screenshots) folder.
 ## Features
 
 - **Two worlds in every sector.** Honeycomb portals take you from the Grid to Earth and back.
-- **More than fighting.** Jump broken roads, dodge barriers, swing on moving ropes and cross long gaps with a jetpack.
+- **More than fighting.** Cross torn-off roads with a double jump or a running jump, climb to the high road and ride it for a long way, dodge barriers, swing on moving ropes and fly over the longest gaps with a jetpack.
 - **First-person ambushes** on the bike, in the car and in the jet.
 - **Bosses with two layers** of health that get angry when the first one breaks.
 - **Three fighters:** PIXX, NOVA and KIRA, each with their own stats and a special weapon: the Spine Blade, the Shock Hammer and the 8-Bit Shockwave. It takes about half the strength of anyone it hits, then has to recharge.
-- **Progress is saved** in your browser: continue from the sector you reached, and beat your own top five scores.
-- **Many ways to score:** kill chains, air kills, perfect waves, close calls, rope chains, and time and no-damage bonuses.
+- **Save when you want.** Pick SAVE GAME in the settings and continue later from that place in the sector. Up to three players each keep their own save, and the title screen shows the high score of every player. Saves stay in the browser you play in.
+- **Many ways to score:** high roads, kill chains, air kills, perfect waves, close calls, rope chains, and time and no-damage bonuses.
 - **Customize** your costume, bike, car and jet.
 - **Upgrade shop** between sectors.
 - **Original synth soundtrack** played live in the browser.
@@ -66,7 +67,7 @@ More in the [screenshots](screenshots) folder.
 | Vehicle gun | `B` |
 | Enter first-person view when asked | `V` |
 | Zoom | `Z` |
-| Settings and pause | the gear at the top right, `P` or `Esc` |
+| Settings, save and pause | the gear at the top right, `P` or `Esc` |
 | Full screen / mute | `F` / `M` |
 
 In first-person view: steer with `A` `D` to put the crosshair on an enemy, `K` or click to shoot, `Ctrl` to dodge shots, `Space` to jump barriers. In the jet, `W` `S` fly up and down: pass obstacles over, under or beside them, as you like.
@@ -88,4 +89,4 @@ npm run dev
 | `npm run phone` | Builds and serves it on your local network, to test on a phone |
 | `npm run package` | Builds and creates `neon-last-stand.zip` for uploading |
 
-Made with TypeScript, HTML5 Canvas, the Web Audio API and Vite.
+Made with TypeScript, HTML5 Canvas, the Web Audio API and Vite. The lettering is based on Orbitron, under the [SIL Open Font License](public/font-license.txt).

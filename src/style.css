@@ -1,3 +1,10 @@
+@font-face {
+  font-family: NeonStand;
+  src: url('./fonts/neon-stand.woff2') format('woff2');
+  font-weight: 400 900;
+  font-display: swap;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -33,7 +40,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-family: "Courier New", Courier, monospace;
+  font-family: NeonStand, sans-serif;
 }
 
 #game-shell {
@@ -183,7 +190,7 @@ body {
   border-radius: 6px;
   background: #0b1430;
   color: #fff;
-  font: 900 13px 'Courier New', monospace;
+  font: 900 13px NeonStand, sans-serif;
   cursor: pointer;
 }
 
@@ -282,7 +289,7 @@ body {
   border-radius: 6px;
   background: #0b1430;
   color: #fff;
-  font: 900 20px 'Courier New', monospace;
+  font: 900 20px NeonStand, sans-serif;
   text-align: center;
   text-transform: uppercase;
 }

@@ -6,5 +6,8 @@ if (!canvas) {
 }
 
 const game = new LastStandGame(canvas);
-game.start();
-document.getElementById('boot')?.remove();
+const fonts = Promise.all(['400', '700', '900'].map((w) => document.fonts.load(`${w} 16px NeonStand`))).catch(() => {});
+void Promise.race([fonts, new Promise((done) => setTimeout(done, 1500))]).then(() => {
+  game.start();
+  document.getElementById('boot')?.remove();
+});
